@@ -95,6 +95,8 @@ class Qwen3VLNavigator:
             "timestamp": time.time()
         }
         
+        # Set by the bridge: True while a GPS mission owns the motors.
+        self.suspended = lambda: False
         self.running = True
         self.thread = threading.Thread(target=self._auto_navigation_loop, daemon=True)
         self.thread.start()
@@ -422,12 +424,28 @@ class Qwen3VLNavigator:
         return frame_bgr
 
     def _auto_navigation_loop(self):
-        """High-speed real-time loop dispatching autonomous commands to the Arduino Uno Q."""
+        """Real-time loop dispatching autonomous commands to the rover (12.5 Hz).
+
+        Safety: a command is only sent while the perception that produced it is
+        fresh. If frames stop arriving (camera closed, unplugged, stalled), the
+        rover is stopped instead of replaying the last command blind. Commands go
+        through rover.drive(source="auto"), i.e. through the RingGuardian.
+        """
+        stopped_for_stale = False
         while self.running:
-            if self.autopilot_enabled and self.rover:
+            if self.autopilot_enabled and self.rover and not self.suspended():
                 with self.lock:
-                    cmd = self.latest_state["autonomous_command"]
-                
-                # Send drive command directly to Arduino Uno Q
-                self.rover.drive(cmd["speed_l"], cmd["speed_r"])
-            time.sleep(0.08) # 12.5 Hz control dispatch
+                    cmd = dict(self.latest_state["autonomous_command"])
+                    age = time.time() - float(self.latest_state.get("timestamp", 0))
+                if age > 0.6:
+                    if not stopped_for_stale:
+                        self.rover.stop()
+                        stopped_for_stale = True
+                        print("[QWEN3-VL] Perception stale — rover stopped until frames resume.")
+                else:
+                    stopped_for_stale = False
+                    try:
+                        self.rover.drive(cmd["speed_l"], cmd["speed_r"], source="auto")
+                    except TypeError:
+                        self.rover.drive(cmd["speed_l"], cmd["speed_r"])
+            time.sleep(0.08)

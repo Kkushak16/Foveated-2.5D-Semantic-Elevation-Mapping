@@ -31,6 +31,7 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections import OrderedDict
@@ -47,6 +48,12 @@ except ImportError:  # pragma: no cover
 # ---------------------------------------------------------------------------
 PERSON_LABELS = {"person"}
 VEHICLE_LABELS = {"car", "truck", "bus", "motorcycle", "bicycle", "vehicle"}
+# General obstacles a ground rover must not hit (COCO class names). Reported with
+# their own label so the HUD and the range model can treat them correctly.
+OBSTACLE_LABELS = {"chair", "bench", "couch", "potted plant", "dining table", "bed", "suitcase",
+                   "backpack", "fire hydrant", "stop sign", "parking meter", "dog", "cat", "horse",
+                   "cow", "sheep", "bird", "sports ball", "bottle", "tv", "toilet", "refrigerator",
+                   "traffic light", "umbrella", "handbag", "skateboard"}
 
 _COCO_NAMES = {
     0: "person", 1: "bicycle", 2: "car", 3: "motorcycle", 5: "bus",
@@ -414,7 +421,9 @@ class SemanticDetector:
         # 1) ultralytics YOLOv8n (modern single-file weights).
         try:
             from ultralytics import YOLO
-            self.model = YOLO(self.model_path or "yolov8n.pt")
+            # Use the repo's weights regardless of the working directory.
+            default_w = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "yolov8n.pt")
+            self.model = YOLO(self.model_path or (default_w if os.path.exists(default_w) else "yolov8n.pt"))
             self.backend_name = "yolov8n" if not self.model_path else "yolo-custom"
             return
         except Exception:
@@ -594,7 +603,7 @@ class SemanticDetector:
                         for i in range(len(r.boxes)):
                             cls_id = int(r.boxes.cls[i].item())
                             label = r.names.get(cls_id, "unknown")
-                            if label not in PERSON_LABELS | VEHICLE_LABELS:
+                            if label not in PERSON_LABELS | VEHICLE_LABELS | OBSTACLE_LABELS:
                                 continue
                             conf = float(r.boxes.conf[i].item())
                             x1, y1, x2, y2 = r.boxes.xyxy[i].tolist()
@@ -607,7 +616,7 @@ class SemanticDetector:
                     pred = results.pandas().xyxy[0]
                     for _, row in pred.iterrows():
                         label = str(row["name"])
-                        if label not in PERSON_LABELS | VEHICLE_LABELS:
+                        if label not in PERSON_LABELS | VEHICLE_LABELS | OBSTACLE_LABELS:
                             continue
                         if float(row["confidence"]) < self.conf_threshold:
                             continue
@@ -618,19 +627,28 @@ class SemanticDetector:
                                     float(row["ymax"] - row["ymin"])],
                             "parts": []})
             except Exception as exc:
+                # One bad frame must not switch the deep model off for good:
+                # fall back for this frame and only give up after repeated failures.
+                self._deep_failures = getattr(self, "_deep_failures", 0) + 1
                 print(f"[semantic][warn] deep inference failed ({exc}); "
-                      f"cv-cascade for this frame", file=sys.stderr)
-                self.model = None
-                return self._cv_cascade(frame_bgr)
+                      f"cv-cascade for this frame ({self._deep_failures}/5)", file=sys.stderr)
+                if self._deep_failures >= 5:
+                    self.model = None
+                return self._finish(self._cv_cascade(frame_bgr), frame_bgr)
+            self._deep_failures = 0
+            # The deep model ran: an empty result means the scene is clear. Do NOT
+            # fall back to the colour/shape cascade, which invents detections.
+            if dets:
+                # One body == one box: YOLO emits 2-3 heavily-overlapping 'person'
+                # boxes for ONE seated person at close range; merge before tracking.
+                dets = _nms_yolo(dets)
+            return self._finish(dets, frame_bgr)
 
-        if dets:
-            # One body == one box: YOLO emits 2-3 heavily-overlapping 'person'
-            # boxes for ONE seated person at close range; without class-aware
-            # NMS the tracker gives 2-3 IDs to one sitter ("taking me as too
-            # many people"). Merge duplicates BEFORE the tracker sees them.
-            dets = _nms_yolo(dets)
-        else:
-            dets = self._cv_cascade(frame_bgr)
+        dets = self._cv_cascade(frame_bgr)
+        return self._finish(dets, frame_bgr)
+
+    def _finish(self, dets, frame_bgr):
+        fh, fw = frame_bgr.shape[:2]
 
         # Shape analysis + range band for every detection.
         for d in dets:

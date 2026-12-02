@@ -135,3 +135,16 @@ by default; only use CUDA/GPU-specific code if I explicitly ask for the
 performance-optimized path. Match whichever teammate's task I specify (A/B/C).
 </instructions_for_assistant>
 ```
+
+---
+
+## Live autonomy layer (added after Phase 4)
+
+The same 3-ring design now also drives the physical rover. See
+`07_autonomy_adas_gps_memory.md` and `python/autonomy/`:
+
+- `EgoRingMap`: the MLRB with a **rover profile** (0-1.5 m @ 2 cm, 1.5-5 m @ 5 cm, 5-20 m @ 20 cm) next to the car profile above.
+- `RingGuardian`: ADAS on the rings. Ring 0 = automatic emergency braking, Ring 1 = speed limit, Ring 2 = warning. Zones are decided by time-to-collision, so they scale with speed.
+- `Navigator`: GPS waypoint missions, with local steering by a Vector Field Histogram over Rings 0-1.
+- `PlaceMemory`: hot (live rings, decaying) / warm (RAM tiles) / cold (disk or the user's device) memory, keyed by geohash. Recalled cells only add caution.
+- Per-sensor reliability gates: independent sigmoids, an idea taken from DRUM (Kim et al., AAAI 2027). Only the idea is used, not the code (CC BY-NC-SA).

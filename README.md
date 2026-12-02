@@ -429,7 +429,20 @@ python python/run_offline_pipeline.py --scan my_dataset/000000.bin
 
 ---
 
-### 6. 🤖 Waveshare 4WD Wave Rover & Arduino Uno Q Hardware Teleoperation
+### 6. 🛡️ Autonomy on the 3 Rings: ADAS, GPS Missions & Place Memory
+
+Every drive command, manual or autonomous, now passes the **RingGuardian**. It brakes automatically in Ring 0, caps speed in Ring 1 and warns in Ring 2, using time-to-collision. The rover can also follow GPS waypoints set on the website map and remember the places it has visited. Full design: [`07_autonomy_adas_gps_memory.md`](07_autonomy_adas_gps_memory.md).
+
+```bash
+python python/waverover_bridge.py --board esp32            # Wave Rover, factory ESP32 firmware, USB
+python python/waverover_bridge.py --board arduino-uno-q    # Uno Q / Arduino with arduino/wave_rover_controller
+python python/waverover_bridge.py --board esp32 --port /dev/serial0 --lidar /dev/ttyUSB1 --gps /dev/ttyACM0   # on a Raspberry Pi
+python -m unittest discover -s tests -v                    # autonomy + ring-buffer tests
+```
+
+On a Pi or another computer on your network, open `http://<bridge-ip>:8081/`. The bridge serves the dashboard itself, because the public HTTPS site cannot call a plain-HTTP address on your network.
+
+### 7. 🤖 Waveshare 4WD Wave Rover & Arduino Uno Q Hardware Teleoperation
 
 The platform features end-to-end integration with the **Waveshare 4WD Wave Rover** robotics chassis and the **Arduino Uno Q** dual-core edge compute board:
 

@@ -1,0 +1,6 @@
+# Note: on a GitHub Pages *project* site, crawlers read robots.txt from the
+# account root (kkushak16.github.io/robots.txt), not from this folder. This file
+# documents intent and becomes effective if the site moves to its own domain.
+User-agent: *
+Allow: /
+Sitemap: https://kkushak16.github.io/Foveated-2.5D-Semantic-Elevation-Mapping/sitemap.xml

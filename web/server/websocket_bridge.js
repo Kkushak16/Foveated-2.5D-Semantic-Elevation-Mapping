@@ -177,7 +177,8 @@ const server = http.createServer((req, res) => {
     }
 
     // Proxy rover and hardware endpoints to Python Bridge (Port 8081)
-    if (reqUrl.startsWith('/api/rover/') || reqUrl.startsWith('/api/grid/') || reqUrl === '/video_feed') {
+    const PROXIED = ['/api/rover/', '/api/grid/', '/api/adas/', '/api/nav/', '/api/map/', '/api/memory/'];
+    if (PROXIED.some(prefix => reqUrl.startsWith(prefix)) || reqUrl === '/api/bridge/info' || reqUrl === '/video_feed') {
         const proxyReq = http.request({
             host: '127.0.0.1',
             port: 8081,
@@ -190,13 +191,14 @@ const server = http.createServer((req, res) => {
         }, (proxyRes) => {
             res.writeHead(proxyRes.statusCode, {
                 ...proxyRes.headers,
-                'Access-Control-Allow-Origin': '*'
+                'Access-Control-Allow-Origin': '*',
+                'X-Served-By': 'node-proxy'
             });
             proxyRes.pipe(res, { end: true });
         });
         proxyReq.on('error', (err) => {
             if (!res.headersSent) {
-                res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+                res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'X-Served-By': 'node-proxy' });
                 res.end(JSON.stringify({ error: true, connected: false, message: 'Bridge offline on 8081' }));
             }
         });

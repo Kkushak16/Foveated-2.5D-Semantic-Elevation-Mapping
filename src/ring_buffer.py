@@ -130,27 +130,30 @@ class MultiLevelRingBuffer:
             if shift_x == 0 and shift_y == 0:
                 continue
 
-            # Clear newly wrapped cells
+            # Clear the cells that scroll in at the LEADING edge of the window.
+            # A world cell wc lives at buffer index (wc + g/2) mod g and the window
+            # covers wc in [off - g/2, off + g/2). Moving +s brings in
+            # wc = off + g/2 + step -> index (off + step) mod g; moving -s brings in
+            # wc = off - g/2 - 1 - step -> index (off - 1 - step) mod g.
+            # (The previous version added another g/2 here, which wiped the cells
+            # directly under the vehicle instead of the far edge.)
             ring_soa = self.rings[lvl]
             grid_sz = cfg.grid_size
+            off_x, off_y = self.offsets[lvl]
 
-            cleared_indices = []
-
-            # Rows/cols to clear if shifted
-            if shift_x != 0:
-                old_off_x = self.offsets[lvl][0]
-                for step in range(abs(shift_x)):
-                    col = (old_off_x + (step if shift_x > 0 else -step - 1) + grid_sz // 2) % grid_sz
-                    cleared_indices.extend([col * grid_sz + r for r in range(grid_sz)])
-
-            if shift_y != 0:
-                old_off_y = self.offsets[lvl][1]
-                for step in range(abs(shift_y)):
-                    row = (old_off_y + (step if shift_y > 0 else -step - 1) + grid_sz // 2) % grid_sz
-                    cleared_indices.extend([c * grid_sz + row for c in range(grid_sz)])
-
-            # Apply clearing
-            ring_soa.clear_cells(np.unique(cleared_indices))
+            if abs(shift_x) >= grid_sz or abs(shift_y) >= grid_sz:
+                ring_soa.clear_cells(np.arange(grid_sz * grid_sz))
+            else:
+                parts = []
+                if shift_x != 0:
+                    steps = np.arange(abs(shift_x))
+                    cols = (off_x + steps) % grid_sz if shift_x > 0 else (off_x - 1 - steps) % grid_sz
+                    parts.append((cols[:, None] * grid_sz + np.arange(grid_sz)[None, :]).ravel())
+                if shift_y != 0:
+                    steps = np.arange(abs(shift_y))
+                    rows = (off_y + steps) % grid_sz if shift_y > 0 else (off_y - 1 - steps) % grid_sz
+                    parts.append((np.arange(grid_sz)[:, None] * grid_sz + rows[None, :]).ravel())
+                ring_soa.clear_cells(np.unique(np.concatenate(parts)))
 
             # Update offsets
             self.offsets[lvl][0] += shift_x

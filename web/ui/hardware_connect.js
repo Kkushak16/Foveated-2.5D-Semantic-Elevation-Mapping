@@ -61,36 +61,30 @@
         'raspberry-pi': {
             title: '🍓 Raspberry Pi 4 / 5 — Setup Guide',
             steps: [
-                'Flash Raspberry Pi OS (64-bit Lite recommended) onto your SD card using Raspberry Pi Imager.',
-                'Boot the Pi and connect to your network via WiFi or Ethernet. Note its IP with <code>hostname -I</code>.',
-                'Update packages: <code>sudo apt update && sudo apt upgrade -y</code>.',
-                'Install Python deps: <code>pip install pyserial opencv-python flask torch transformers</code>.',
-                'Connect the Pi Camera Module via CSI ribbon cable, or plug in a USB webcam.',
-                'Enable the camera: <code>sudo raspi-config</code> → Interface Options → Camera → Enable.',
-                'Wire the Pi GPIO to the motor driver: <code>GPIO17→IN1, GPIO18→IN2, GPIO22→IN3, GPIO23→IN4</code>.',
-                'Clone the project: <code>git clone &lt;repo&gt; && cd Antigravity</code>.',
-                'Run the bridge on the Pi: <code>python python/waverover_bridge.py --host 0.0.0.0</code>.',
-                'On your laptop, enter <code>http://&lt;PI_IP&gt;:8081</code> as the Bridge Host and click <b>Connect</b>.'
+                'Flash Raspberry Pi OS (64-bit) with Raspberry Pi Imager and join the same Wi-Fi as your laptop/phone. Note the Pi’s IP with <code>hostname -I</code>.',
+                'On the Wave Rover the Pi does <b>not</b> drive the motors itself: it talks to the rover’s ESP32. Connect them with the 40-pin header UART (<code>/dev/serial0</code>, enable it in <code>sudo raspi-config</code> → Interface → Serial, login shell OFF) or with a USB cable (<code>/dev/ttyUSB0</code>).',
+                'Install the bridge: <code>python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt</code>.',
+                'Optional sensors on the Pi: USB/CSI camera, LD19/LD06/RPLIDAR LiDAR (USB), NMEA GPS module (USB).',
+                'Start the bridge: <code>python python/waverover_bridge.py --board esp32 --port /dev/serial0</code> (add <code>--lidar /dev/ttyUSB1</code>, <code>--gps /dev/ttyACM0</code> as fitted).',
+                'Open <code>http://&lt;PI_IP&gt;:8081/</code> on your laptop or phone. The bridge serves this dashboard itself — the public HTTPS site cannot reach a plain-HTTP Pi on your network (browser mixed-content rule).',
+                'Want to use the phone’s GPS with the Pi? Start the bridge with <code>--cert cert.pem --key key.pem</code> (e.g. made with <code>mkcert</code>) and open <code>https://&lt;PI_IP&gt;:8081/</code>; browsers only share location with secure pages.'
             ],
             tempType: 'SoC Temperature (vcgencmd)',
             tempNote: 'Read via: vcgencmd measure_temp'
         },
         'esp32': {
-            title: '📡 ESP32 (Factory Onboard) — Setup Guide',
+            title: '📡 ESP32 (Wave Rover factory board) — Setup Guide',
             steps: [
-                'The Waveshare Wave Rover comes with an <b>ESP32</b> pre-installed on the driver board.',
-                'Connect the ESP32 to your laptop via <b>Micro-USB</b> cable.',
-                'Install ESP32 drivers if needed — the CH340/CP2102 driver for your OS.',
-                'Open Device Manager → Ports and note the COM port (e.g., <code>COM4</code>).',
-                'Flash the Wave Rover JSON-Serial firmware using PlatformIO or Arduino IDE:',
-                '<code>platformio run --target upload --upload-port COMx</code>',
-                'The webcam should be connected to your <b>laptop</b> for Qwen3-VL processing.',
-                'Install the Python bridge: <code>pip install pyserial opencv-python flask</code>.',
-                'Run the bridge: <code>python python/waverover_bridge.py</code> — ESP32 auto-detected on serial.',
-                'Return here, click <b>Connect</b>.'
+                'Keep the Waveshare <b>factory firmware</b> — no flashing needed. The bridge speaks its JSON protocol (<code>{"T":1,"L":0.3,"R":0.3}</code> speed, <code>{"T":130}</code> feedback).',
+                'Connect the rover’s ESP32 to your laptop with a USB cable (data cable, not charge-only).',
+                'Install the USB-serial driver if Windows shows no COM port: CP210x (Silicon Labs) or CH340 (WCH), depending on your board.',
+                'Device Manager → Ports shows the COM port (e.g. <code>COM6</code>). You can type it in the Serial Port box below, or leave Auto-Detect.',
+                'Start the bridge: <code>python python/waverover_bridge.py --board esp32</code> (or add <code>--port COM6</code>). The bridge opens the port without toggling DTR/RTS, so the ESP32 is not reset into its bootloader.',
+                'Over Wi-Fi instead: join the rover’s hotspot (default IP <code>192.168.4.1</code>) and enter that IP below.',
+                'Click <b>Connect</b>. The wheels twitch left/right once to confirm the link.'
             ],
             tempType: 'ESP32 Internal Sensor',
-            tempNote: 'Hall-effect / internal temperature API (temprature_sens_read)'
+            tempNote: 'Reported by the firmware feedback when available'
         },
         'custom': {
             title: '⚙️ Custom Board — Setup Guide',
@@ -335,8 +329,11 @@
 
     // ─── Primary Connection Handler ───────────────────────────
     async function hwAttemptConnect(retriedWithAutoStart = false) {
-        hwBridgeHost = (document.getElementById('hw-bridge-host')?.value || 'http://localhost:8081').replace(/\/+$/, '');
+        const defaultHost = window.BridgeAPI ? window.BridgeAPI.base() : 'http://localhost:8081';
+        hwBridgeHost = (document.getElementById('hw-bridge-host')?.value || defaultHost).replace(/\/+$/, '');
+        if (window.BridgeAPI && (window.BridgeAPI.sameOrigin || window.BridgeAPI.proxy)) hwBridgeHost = window.BridgeAPI.base();
         const roverIp = (document.getElementById('hw-rover-ip')?.value || '192.168.4.1').trim();
+        const typedPort = (document.getElementById('hw-serial-port')?.value || '').trim();
         const btn = document.getElementById('hw-btn-connect');
         const btnDis = document.getElementById('hw-btn-disconnect');
         if (btn) {
@@ -349,10 +346,16 @@
         try {
             // Explicitly connect to Rover IP and trigger wheel verification wiggle
             try {
+                // Tell the bridge WHICH board was chosen (ESP32 factory firmware speaks a
+                // different JSON dialect than the Uno Q firmware) and any port the user typed.
                 await fetch(hwBridgeHost + '/api/rover/connect', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ip: roverIp })
+                    body: JSON.stringify({
+                        ip: roverIp,
+                        board: hwSelectedDevice || null,
+                        port: /^(COM\d+|\/dev\/\S+)$/i.test(typedPort) ? typedPort : null
+                    })
                 });
             } catch (_) {}
 
@@ -367,7 +370,7 @@
                 if (res.ok) data = await res.json();
             } catch (_) {}
             try {
-                const res2 = await fetch('/api/rover/status', { signal: AbortSignal.timeout(3500) });
+                const res2 = await relFetch('/api/rover/status', { signal: AbortSignal.timeout(3500) });
                 if (res2.ok) dataProxy = await res2.json();
             } catch (_) {}
             // Prefer the connected one, otherwise keep direct
@@ -407,6 +410,7 @@
 
             hwIsConnected = true;
             hwUpdateTeleopLock(true);
+            if (window.BridgeAPI && hwBridgeHost !== window.location.origin) window.BridgeAPI.setBase(hwBridgeHost);
             const detectedMcu = data.hardware || hwSelectedDevice || 'Arduino Uno Q + Wave Rover 4WD';
             hwSetStatus('connected', `Connected ✓ — <strong>${detectedMcu}</strong> active! Wheel verification test confirmed &amp; controls unlocked.`);
 
@@ -443,7 +447,7 @@
             if (!retriedWithAutoStart) {
                 try {
                     hwSetStatus('connecting', 'Bridge offline — launching hardware bridge on port 8081...');
-                    const sRes = await fetch('/api/bridge/start');
+                    const sRes = await relFetch('/api/bridge/start');
                     if (sRes.ok) {
                         await new Promise(r => setTimeout(r, 1600));
                         return await hwAttemptConnect(true);
@@ -496,7 +500,7 @@
             });
         } catch (e) {
             try {
-                await fetch('/api/rover/disconnect', {
+                await relFetch('/api/rover/disconnect', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     signal: AbortSignal.timeout(1500)
@@ -562,7 +566,7 @@
                 if (res.ok) data = await res.json();
             } catch (e) {
                 try {
-                    const res = await fetch('/api/rover/ping_led', {
+                    const res = await relFetch('/api/rover/ping_led', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         signal: AbortSignal.timeout(3500)
@@ -610,7 +614,7 @@
             // Bridge offline — try to auto-launch it via Node helper then retry once
             let retried = false;
             try {
-                const sRes = await fetch('/api/bridge/start', { signal: AbortSignal.timeout(2000) });
+                const sRes = await relFetch('/api/bridge/start', { signal: AbortSignal.timeout(2000) });
                 if (sRes && sRes.ok) {
                     await new Promise(r => setTimeout(r, 1200));
                     const host2 = (document.getElementById('hw-bridge-host')?.value || hwBridgeHost || '').replace(/\/+$/, '') || hwBridgeHost;
@@ -619,7 +623,7 @@
                         const r2 = await fetch(host2 + '/api/rover/ping_led', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(3000) });
                         if (r2.ok) d2 = await r2.json();
                     } catch (_) {
-                        try { const r2 = await fetch('/api/rover/ping_led', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(3000) }); if (r2.ok) d2 = await r2.json(); } catch (_) {}
+                        try { const r2 = await relFetch('/api/rover/ping_led', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(3000) }); if (r2.ok) d2 = await r2.json(); } catch (_) {}
                     }
                     if (d2 && d2.connected) {
                         retried = true;
@@ -873,7 +877,7 @@
             // If direct says disconnected but proxy says connected, prefer proxy (covers 8081 vs 8080 split)
             if (!data || !data.connected) {
                 try {
-                    const res2 = await fetch('/api/rover/status', { signal: AbortSignal.timeout(3000) });
+                    const res2 = await relFetch('/api/rover/status', { signal: AbortSignal.timeout(3000) });
                     if (res2.ok) {
                         const d2 = await res2.json();
                         if (d2 && d2.connected) data = d2;
@@ -1155,6 +1159,8 @@
     }
 
     // ─── Teleop Drive Commands ────────────────────────────────
+    let hwHeldDirection = null;
+    let hwRepeatTimer = null;
     async function hwTeleop(direction) {
         if (!hwIsConnected) return;
 
@@ -1179,6 +1185,17 @@
             'stop': { left: 0, right: 0 }
         };
         const cmd = speedMap[direction] || speedMap['stop'];
+        // Hold-to-drive: keep re-sending the held command (the bridge's deadman stops
+        // the rover ~0.6 s after the last command, so a lost "stop" can't run away).
+        hwHeldDirection = (direction === 'stop') ? null : direction;
+        if (hwHeldDirection && !hwRepeatTimer) {
+            hwRepeatTimer = setInterval(() => {
+                if (!hwHeldDirection || !hwIsConnected) { clearInterval(hwRepeatTimer); hwRepeatTimer = null; return; }
+                const c = speedMap[hwHeldDirection];
+                fetch(hwBridgeHost + '/api/rover/drive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) }).catch(() => { });
+            }, 200);
+        }
+        if (!hwHeldDirection && hwRepeatTimer) { clearInterval(hwRepeatTimer); hwRepeatTimer = null; }
         try {
             await fetch(hwBridgeHost + '/api/rover/drive', {
                 method: 'POST',
@@ -1215,6 +1232,16 @@
             }
         }
     });
+
+    // Losing focus while a key/button is held never fires keyup/mouseup: stop explicitly.
+    const hwReleaseAll = () => {
+        if (hwKeysDown.size || hwHeldDirection) {
+            hwKeysDown.clear();
+            hwTeleop('stop');
+        }
+    };
+    window.addEventListener('blur', hwReleaseAll);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) hwReleaseAll(); });
 
     // ─── Unload / navigation safety ───────────────────────────
     // A browser does not reliably tear an <img> MJPEG stream down on navigation,
@@ -1295,7 +1322,7 @@
                     signal: AbortSignal.timeout(2000)
                 });
             } catch (_) {
-                res = await fetch('/api/rover/led_mode', {
+                res = await relFetch('/api/rover/led_mode', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ mode: mode }),
@@ -1355,7 +1382,7 @@
                     signal: AbortSignal.timeout(7000)
                 });
             } catch (_) {
-                res = await fetch('/api/rover/benchmark', {
+                res = await relFetch('/api/rover/benchmark', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ target: hwCurrentBenchTarget }),
@@ -1465,7 +1492,7 @@
             fetch(host + '/api/rover/autopilot', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ enabled: true, mode: hwAutopilotMode })
-            }).catch(() => fetch('/api/rover/autopilot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true, mode: hwAutopilotMode }) }).catch(()=>{}));
+            }).catch(() => relFetch('/api/rover/autopilot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true, mode: hwAutopilotMode }) }).catch(()=>{}));
         }
         const hint = document.getElementById('hw-autopilot-hint');
         if (hint) {
@@ -1507,34 +1534,40 @@
         window.hwSelectedDevice = hwSelectedDevice;
     }
 
-    // Initial setup on load — automatically probe and connect to rover
+    // Initial setup on load: only LOOK at the bridge. Opening the website must
+    // never move the rover, so the connect handshake (which wiggles the wheels)
+    // runs only when the user presses Connect.
     async function hwAutoProbeOnLoad() {
-        try {
-            const res = await fetch('/api/rover/status', { signal: AbortSignal.timeout(1500) });
-            if (res.ok) {
-                const data = await res.json();
-                if (data && data.connected) {
-                    console.log('[HardwareConnect] Rover detected active on startup, connecting...');
-                    hwGoToStep(3);
-                    await hwAttemptConnect(true);
-                    setTimeout(() => hwPingLedSignal(), 400);
-                    return;
-                }
-            }
-        } catch (_) {}
-
-        // If not already active in bridge, auto-connect to physical Arduino Uno Q
-        try {
-            await hwAttemptConnect(false);
-            if (hwIsConnected) {
-                hwGoToStep(3);
-                setTimeout(() => hwPingLedSignal(), 400);
-            } else {
-                hwGoToStep(1);
-            }
-        } catch (_) {
-            hwGoToStep(1);
+        if (window.BridgeAPI) await window.BridgeAPI.ready; // same-origin / proxy detection done
+        const hostField = document.getElementById('hw-bridge-host');
+        if (window.BridgeAPI) {
+            hwBridgeHost = window.BridgeAPI.base();
+            if (hostField) hostField.value = hwBridgeHost;
         }
+        if (window.BridgeAPI && !window.BridgeAPI.sameOrigin && !window.BridgeAPI.proxy
+            && /\.github\.io$/i.test(location.hostname)) {
+            return; // public site: wait for the user to start the bridge and press Connect
+        }
+        try {
+            const base = window.BridgeAPI ? window.BridgeAPI.base() : hwBridgeHost;
+            const res = await fetch(base + '/api/rover/status', { signal: AbortSignal.timeout(1500) });
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data && data.connected) {
+                hwBridgeHost = base;
+                const hostInput = document.getElementById('hw-bridge-host');
+                if (hostInput) hostInput.value = base;
+                // Already connected by the bridge: attach the dashboard without re-handshaking.
+                hwIsConnected = true;
+                hwUpdateTeleopLock(true);
+                hwSetStatus('connected', `Connected ✓ — <strong>${data.hardware || 'rover'}</strong> (already active on the bridge).`);
+                const dash = document.getElementById('hw-live-dashboard');
+                if (dash) dash.style.display = 'block';
+                if (hwPollInterval) clearInterval(hwPollInterval);
+                hwPollInterval = setInterval(hwPollTelemetry, 350);
+                hwStartBEVRenderer();
+            }
+        } catch (_) { /* bridge not running yet */ }
     }
 
     if (document.readyState === 'loading') {

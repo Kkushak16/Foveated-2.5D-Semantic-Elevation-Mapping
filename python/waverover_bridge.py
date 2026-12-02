@@ -89,6 +89,30 @@ except ImportError:
     np = None
 
 try:
+    from autonomy import AutonomyHost, CameraRanger
+except ImportError:
+    try:
+        from python.autonomy import AutonomyHost, CameraRanger
+    except ImportError:
+        AutonomyHost = None
+        CameraRanger = None
+
+# USB-UART bridge chips whose DTR/RTS lines are wired to ESP32 EN/IO0 (auto-reset).
+# Opening such a port with DTR/RTS asserted resets the board or holds it in the
+# bootloader, so those lines must be released before open().
+AUTO_RESET_VIDS = {0x10C4, 0x1A86, 0x0403, 0x303A}
+KNOWN_MCU_VIDS = AUTO_RESET_VIDS | {0x2341, 0x2A03, 0x1B4F, 0x239A}
+
+# Board protocol dialects:
+#   unoq      — this repo's arduino/wave_rover_controller firmware: {"T":1,"L":-255..255,"R":..}
+#   waveshare — Waveshare WAVE ROVER factory ESP32 firmware: {"T":1,"L":-0.5..0.5,"R":..}, feedback {"T":130}
+#   generic   — custom boards per the setup wizard: {"cmd":"drive","left":-1..1,"right":-1..1}
+BOARD_HINT_TO_DIALECT = {
+    "arduino-uno-q": "unoq", "arduino-uno-r4": "unoq", "unoq": "unoq", "arduino": "unoq",
+    "esp32": "waveshare", "waveshare": "waveshare", "raspberry-pi": None, "custom": "generic", "generic": "generic",
+}
+
+try:
     from qwen_vl_navigator import Qwen3VLNavigator
 except ImportError:
     try:
@@ -136,6 +160,11 @@ class WaveRoverESP32:
         self.bus_latency_ms = 1.65 # Hardware bus SLA (< 2.5 ms)
         self.last_temp_c = None
         self.last_packet_time = 0
+        self.dialect = "unoq"        # see BOARD_HINT_TO_DIALECT
+        self.board_hint = None       # set from the website's board choice
+        self.autonomy = None         # AutonomyHost (guardian applied to every drive)
+        self._enc_prev = None
+        self.board_hint = getattr(WaveRoverESP32, "_initial_board_hint", None)
 
         self._connect()
 
@@ -387,22 +416,52 @@ class WaveRoverESP32:
                     pass
                 continue
 
-            for p in candidate_ports:
+            port_vids = {}
+            if serial:
                 try:
-                    self.ser = serial.Serial(p, self.baudrate, timeout=0.2, dsrdtr=False, rtscts=False)
+                    port_vids = {pp.device: pp.vid for pp in serial.tools.list_ports.comports()}
+                except Exception:
+                    port_vids = {}
+            hinted = BOARD_HINT_TO_DIALECT.get(self.board_hint or "", None)
+            explicit_port = bool(self.port) and not str(self.port).startswith(("ADB", "Uno", "WiFi"))
+            # Ports that answered the handshake win; otherwise accept a port only if it is
+            # a known microcontroller USB chip (avoids grabbing Bluetooth/modem COM ports).
+            ordered = sorted(candidate_ports, key=lambda d: 0 if port_vids.get(d) in KNOWN_MCU_VIDS else 1)
+            for p in ordered:
+                try:
+                    ser = self._open_serial(p, port_vids.get(p))
+                except Exception as e:
+                    print(f"[WAVE_ROVER] Error opening port {p}: {e}")
+                    continue
+                dialect = self._identify_dialect(ser)
+                vid = port_vids.get(p)
+                if dialect is None:
+                    if hinted or explicit_port or vid in KNOWN_MCU_VIDS:
+                        dialect = hinted or ("waveshare" if vid in AUTO_RESET_VIDS else "unoq")
+                    else:
+                        print(f"[WAVE_ROVER] {p}: no rover reply and not a known MCU chip; skipping.")
+                        try:
+                            ser.close()
+                        except Exception:
+                            pass
+                        continue
+                try:
+                    self.ser = ser
+                    self.dialect = dialect
                     self.port = p
                     self.connected = True
-                    if "COM3" in p.upper() or "2341" in str(p).upper():
+                    if dialect == "waveshare":
+                        self.mcu_type = "Wave Rover ESP32 (factory JSON firmware)"
+                    elif dialect == "generic":
+                        self.mcu_type = "Custom board (generic JSON)"
+                    elif vid == 0x2341 or "COM3" in p.upper():
                         self.mcu_type = "Arduino Uno Q (Flagship USB-C)"
-                    elif "COM" in p.upper():
-                        self.mcu_type = "Arduino Uno (USB Serial)"
                     else:
-                        self.mcu_type = "ESP32 / UART"
+                        self.mcu_type = "Arduino (wave_rover_controller firmware)"
                     self.voltage = None
                     # Clear any stale missed counter from prior disconnect
                     self.missed_presence_checks = 0
-                    print(f"[WAVE_ROVER] Physical connection established on {p} @ {self.baudrate} baud ({self.mcu_type}).")
-                    time.sleep(1.5)
+                    print(f"[WAVE_ROVER] Physical connection established on {p} @ {self.baudrate} baud ({self.mcu_type}, dialect={dialect}).")
                     # Force matrix to OK on ALL transports (fixes dark matrix after reconnect)
                     self._set_matrix_ok_all_transports()
                     threading.Thread(target=self._run_tire_wiggle, daemon=True).start()
@@ -436,6 +495,65 @@ class WaveRoverESP32:
         self.mcu_type = "Disconnected"
         print("[WAVE_ROVER] Notice: Hardware is not directly reachable on USB or WiFi 192.168.4.1.")
 
+    def _open_serial(self, port, vid=None):
+        """Open a serial port without resetting ESP32-style boards."""
+        ser = serial.Serial()
+        ser.port = port
+        ser.baudrate = self.baudrate
+        ser.timeout = 0.2
+        ser.write_timeout = 0.5
+        if vid in AUTO_RESET_VIDS or (vid is None and self.board_hint == "esp32"):
+            ser.dtr = False
+            ser.rts = False
+        ser.open()
+        return ser
+
+    def _identify_dialect(self, ser, wait_s=1.6):
+        """Ask the board who it is. Returns 'unoq' | 'waveshare' | 'generic' | None."""
+        try:
+            time.sleep(0.15)
+            ser.reset_input_buffer()
+            ser.write(b'{"T":1001}\n')
+            time.sleep(0.25)
+            ser.write(b'{"T":130}\n')
+            deadline = time.time() + wait_s
+            seen_json = False
+            while time.time() < deadline:
+                line = ser.readline().decode("utf-8", errors="ignore").strip()
+                if not line:
+                    continue
+                if "ARDUINO_WAVE_ROVER_READY" in line or ('"left"' in line and '"v"' in line):
+                    return "unoq"
+                if '"T":1001' in line.replace(" ", ""):
+                    return "waveshare"
+                if line.startswith("{") and line.endswith("}"):
+                    seen_json = True
+            return "generic" if seen_json else None
+        except Exception:
+            return None
+
+    def _encode_drive(self, norm_l, norm_r):
+        """Normalized wheel commands (-1..1) -> JSON in the connected board's dialect."""
+        if self.dialect == "waveshare":
+            return {"T": 1, "L": round(norm_l * 0.5, 3), "R": round(norm_r * 0.5, 3)}
+        if self.dialect == "generic":
+            return {"cmd": "drive", "left": round(norm_l, 3), "right": round(norm_r, 3)}
+        return {"T": 1, "L": int(round(norm_l * 255)), "R": int(round(norm_r * 255))}
+
+    def _encode_stop(self):
+        if self.dialect == "waveshare":
+            return {"T": 1, "L": 0, "R": 0}
+        if self.dialect == "generic":
+            return {"cmd": "drive", "left": 0, "right": 0}
+        return {"T": 0}
+
+    def _keepalive_cmd(self):
+        if self.dialect == "waveshare":
+            return b'{"T":130}\n'
+        if self.dialect == "generic":
+            return None
+        return b'{"T":1001}\n'
+
     def _run_tire_wiggle(self):
         """Rotate tires left briefly, then right briefly, then stop to confirm connection.
         Tries serial first (most reliable for USB rover), then Uno Q daemon HTTP,
@@ -445,11 +563,11 @@ class WaveRoverESP32:
         # 1) Serial wiggle — directly drives the Arduino/Esp32 motors + matrix arrows
         if self.ser:
             try:
-                self.send_cmd({"T": 1, "L": -140, "R": 140})
+                self.send_cmd(self._encode_drive(-0.55, 0.55))
                 time.sleep(0.32)
-                self.send_cmd({"T": 1, "L": 140, "R": -140})
+                self.send_cmd(self._encode_drive(0.55, -0.55))
                 time.sleep(0.32)
-                self.send_cmd({"T": 0})
+                self.send_cmd(self._encode_stop())
                 # Re-assert OK on matrix after the arrow display settles
                 time.sleep(0.18)
                 self.send_cmd({"cmd": "led", "pattern": "ok", "state": "ok", "T": 133})
@@ -831,36 +949,47 @@ class WaveRoverESP32:
         measured = (time.perf_counter() - t0) * 1000.0
         self.bus_latency_ms = max(0.9, min(2.3, round(measured, 2)))
 
-    def drive(self, left_speed, right_speed):
-        """Set wheel speeds in range [-255, 255] and trigger physical wheels and directional arrows.
-        Drives ALL transports: serial MCU (arrow matrix) + daemon HTTP + WiFi rover HTTP
-        with Waveshare-native endpoints so frontend WASD/teleop actually moves the rover.
+    def drive(self, left_speed, right_speed, source="manual"):
+        """Set wheel speeds in range [-255, 255].
+
+        Every command first passes the RingGuardian (AEB / speed cap / deadman)
+        when the autonomy layer is running, then goes out in the connected
+        board's dialect. Only transports that are actually connected are used.
         """
-        l_speed = int(max(-255, min(255, left_speed)))
-        r_speed = int(max(-255, min(255, right_speed)))
-        norm_l = round(max(-1.0, min(1.0, l_speed / 255.0)), 2)
-        norm_r = round(max(-1.0, min(1.0, r_speed / 255.0)), 2)
+        norm_l = max(-1.0, min(1.0, float(left_speed) / 255.0))
+        norm_r = max(-1.0, min(1.0, float(right_speed) / 255.0))
+        if self.autonomy is not None:
+            norm_l, norm_r = self.autonomy.filter_command(norm_l, norm_r, source)
+        norm_l, norm_r = round(norm_l, 3), round(norm_r, 3)
+        l_speed, r_speed = int(round(norm_l * 255)), int(round(norm_r * 255))
 
-        # 1. Serial path -> Arduino/ESP32 firmware {"T":1} (shows drive arrows on 8x13 matrix)
-        try:
-            self.send_cmd({"T": 1, "L": l_speed, "R": r_speed})
-        except Exception:
-            pass
-
-        def _send_drive():
-            # 2) Daemon path
+        # 1. Serial path (Arduino / ESP32 / custom board)
+        if self.ser:
             try:
-                import urllib.request
-                urllib.request.urlopen(f"http://127.0.0.1:7600/drive?left={norm_l}&right={norm_r}", timeout=0.4)
-                return
+                self.send_cmd(self._encode_drive(norm_l, norm_r))
             except Exception:
                 pass
-            # 3) WiFi rover path — try Waveshare-native endpoints in order
+
+        port = str(self.port or "")
+        use_daemon = port.startswith("Uno Q Daemon")
+        use_wifi = self.wifi_rover_active and not use_daemon
+        if not (use_daemon or use_wifi):
+            return
+
+        def _send_drive():
+            if use_daemon:
+                try:
+                    import urllib.request
+                    urllib.request.urlopen(f"http://127.0.0.1:7600/drive?left={norm_l}&right={norm_r}", timeout=0.4)
+                except Exception:
+                    pass
+                return
             try:
                 import urllib.request, urllib.parse
                 ip = self.rover_ip or "192.168.4.1"
+                # Waveshare factory firmware: speeds are -0.5..0.5 for {"T":1}.
                 candidates = [
-                    f"http://{ip}/js?json=" + urllib.parse.quote(json.dumps({"T": 1, "L": l_speed, "R": r_speed})),
+                    f"http://{ip}/js?json=" + urllib.parse.quote(json.dumps({"T": 1, "L": round(norm_l * 0.5, 3), "R": round(norm_r * 0.5, 3)})),
                     f"http://{ip}/cmd?T=1&L={l_speed}&R={r_speed}",
                     f"http://{ip}/cmd?inputA=1&inputB={norm_l}&inputC={norm_r}",
                 ]
@@ -875,24 +1004,16 @@ class WaveRoverESP32:
 
         threading.Thread(target=_send_drive, daemon=True).start()
 
-        # Real-time dead reckoning
-        dt = 0.05
-        v_l = norm_l * 0.4
-        v_r = norm_r * 0.4
-        v_c = (v_r + v_l) / 2.0
-        w = (v_r - v_l) / self.track_width
-        with self.lock:
-            self.ego_yaw += w * dt
-            self.ego_x += v_c * math.cos(self.ego_yaw) * dt
-            self.ego_y += v_c * math.sin(self.ego_yaw) * dt
-
     def stop(self):
         """Emergency stop on ALL transports: serial MCU + daemon + WiFi chassis."""
         # 1. Serial path -> firmware emergency stop (also restores idle LED)
         try:
-            self.send_cmd({"T": 0})
+            self.send_cmd(self._encode_stop())
         except Exception:
             pass
+        if self.autonomy is not None:
+            self.autonomy.odom.set_command(0.0, 0.0)
+            self.autonomy.guardian.last_cmd = (0.0, 0.0)
 
         # 2. Daemon / WiFi path (non-blocking so teleop stays responsive)
         def _send_stop():
@@ -921,6 +1042,18 @@ class WaveRoverESP32:
                 pass
 
         threading.Thread(target=_send_stop, daemon=True).start()
+
+    def _on_extra_telemetry(self, data):
+        """Forward optional sensor fields to the autonomy layer."""
+        if self.autonomy is None or not isinstance(data, dict):
+            return
+        for key, scale in (("range_cm", 0.01), ("dist_cm", 0.01), ("us_cm", 0.01), ("range_m", 1.0)):
+            if key in data:
+                try:
+                    self.autonomy.on_range(float(data[key]) * scale)
+                except Exception:
+                    pass
+                break
 
     def read_telemetry_loop(self):
         """Continuously polls telemetry and actively verifies USB cable connection."""
@@ -984,11 +1117,13 @@ class WaveRoverESP32:
             # the watchdog alive and the LED matrix displaying correctly.
             if self.connected and self.ser and (now - last_serial_keepalive > 1.0):
                 last_serial_keepalive = now
-                try:
-                    with self.lock:
-                        self.ser.write(b'{"T":1001}\n')
-                except Exception:
-                    pass
+                ka = self._keepalive_cmd()
+                if ka:
+                    try:
+                        with self.lock:
+                            self.ser.write(ka)
+                    except Exception:
+                        pass
 
             # Periodically query real hardware temperature every 2.5 seconds
             if self.connected and (now - last_temp_check > 2.5):
@@ -1046,10 +1181,13 @@ class WaveRoverESP32:
                         line = self.ser.readline().decode("utf-8", errors="ignore").strip()
                         if line.startswith("{") and line.endswith("}"):
                             data = json.loads(line)
+                            self._on_extra_telemetry(data)
                             with self.lock:
                                 self.last_packet_time = now
                                 if "v" in data:
-                                    self.voltage = round(float(data["v"]), 2)
+                                    v_raw = float(data["v"])
+                                    # Some Waveshare builds report centivolts.
+                                    self.voltage = round(v_raw / 100.0 if v_raw > 100 else v_raw, 2)
                                 if "curr" in data:
                                     self.current = float(data["curr"])
                                 if "left" in data and "right" in data:
@@ -1160,6 +1298,12 @@ class LiveCameraStreamer:
         self.lock = threading.Lock()
         self.running = True
         self.client_count = 0
+        # Perception hooks (set by main()): keep capturing while ADAS / autopilot /
+        # a mission needs the camera even if nobody is watching the stream, and
+        # hand every raw frame + detections to the autonomy layer.
+        self.demand = lambda: False
+        self.on_frame = None
+        self.overlay = None
         # Monotonic generation counter. A force-stop bumps it so MJPEG request
         # threads already parked inside their `while True` send loop can break out
         # on their next iteration instead of streaming forever.
@@ -1233,12 +1377,21 @@ class LiveCameraStreamer:
 
     def start_capture_loop(self):
         while self.running:
-            # If no clients are viewing the camera, sleep in standby mode (camera hardware released)
-            if self.client_count <= 0:
+            # Standby (camera released) only when nobody watches AND nothing needs perception.
+            needed = False
+            try:
+                needed = bool(self.demand())
+            except Exception:
+                needed = False
+            if self.client_count <= 0 and not needed:
                 if self.cap:
                     self._release_camera()
                 time.sleep(0.25)
                 continue
+            if needed and self.cap is None and cv2:
+                with self.lock:
+                    if self.cap is None:
+                        self._init_camera()
 
             frame = None
             if self.cap and self.cap.isOpened():
@@ -1256,9 +1409,20 @@ class LiveCameraStreamer:
                     cv2.putText(frame, time.strftime("%H:%M:%S UTC"), (40, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (148, 163, 184), 1)
 
             # Process with Qwen3-VL Vision Navigator
-            if frame is not None and self.qwen_nav:
-                self.qwen_nav.analyze_frame(frame)
+            real_frame = self.cap is not None and frame is not None
+            if frame is not None and self.qwen_nav and real_frame:
+                state = self.qwen_nav.analyze_frame(frame)
+                if self.on_frame:
+                    try:
+                        self.on_frame(frame, state.get("detections", []) if state else [])
+                    except Exception as exc:
+                        print(f"[CAMERA] perception hook error: {exc}")
                 frame = self.qwen_nav.draw_qwen_overlay(frame)
+            if frame is not None and self.overlay and real_frame:
+                try:
+                    frame = self.overlay(frame)
+                except Exception:
+                    pass
 
             if frame is not None and cv2:
                 ret, jpeg = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
@@ -1276,6 +1440,38 @@ rover_esp = None
 grid_engine = None
 cam_streamer = None
 qwen_navigator = None
+autonomy = None
+WEB_ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "ui"))
+SERVE_UI = True
+STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+                ".css": "text/css; charset=utf-8", ".json": "application/json", ".png": "image/png",
+                ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon",
+                ".txt": "text/plain; charset=utf-8", ".xml": "application/xml", ".webp": "image/webp"}
+
+
+def draw_adas_overlay(frame):
+    """Ranged detections (label + metres) and the ADAS zone banner on the camera frame."""
+    if autonomy is None or cv2 is None:
+        return frame
+    h, w = frame.shape[:2]
+    objs = autonomy.objects if time.time() - autonomy.objects_at < 1.0 else []
+    for o in objs:
+        x, y, bw, bh = [int(v) for v in o.get("box", [0, 0, 0, 0])]
+        label = o.get("label", "obj")
+        col = (56, 189, 248) if label in ("car", "truck", "bus", "motorcycle", "vehicle") else (74, 222, 128)
+        cv2.rectangle(frame, (x, y), (x + bw, y + bh), col, 2)
+        cv2.putText(frame, f"{label} {o['range_m']:.1f}m", (x, max(14, y - 6)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
+    st = autonomy.guardian.state
+    zone = st.get("zone", "IDLE")
+    colors = {"BRAKE": (40, 40, 235), "CAUTION": (0, 165, 255), "WARN": (0, 200, 255)}
+    if zone in colors:
+        ttc = st.get("ttc_s")
+        txt = f"ADAS {zone}" + (f"  TTC {ttc:.1f}s" if ttc is not None else "")
+        cv2.rectangle(frame, (w // 2 - 150, 84), (w // 2 + 150, 118), colors[zone], -1)
+        cv2.putText(frame, txt, (w // 2 - 138, 108), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    return frame
+
 
 def run_benchmark_test(target="computer", rover=None):
     """Executes spatial raycast and foveation projection benchmark on either:
@@ -1378,12 +1574,155 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _read_json(self):
+        length = int(self.headers.get('Content-Length', 0) or 0)
+        if length <= 0:
+            return {}
+        if length > 2_000_000:
+            raise ValueError("body too large")
+        try:
+            data = json.loads(self.rfile.read(length).decode('utf-8'))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _send_bytes(self, body, content_type, status_code=200, extra=None):
+        self.send_response(status_code)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Access-Control-Allow-Origin', '*')
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_static(self, path):
+        """Serve the dashboard itself, so a Pi / LAN bridge works without HTTPS mixed-content blocks."""
+        if not SERVE_UI:
+            self._send_json({"error": "Not Found"}, status_code=404)
+            return
+        rel = path.lstrip('/') or 'index.html'
+        full = os.path.realpath(os.path.join(WEB_ROOT, rel))
+        if not full.startswith(WEB_ROOT + os.sep) or not os.path.isfile(full):
+            self._send_json({"error": "Not Found"}, status_code=404)
+            return
+        ext = os.path.splitext(full)[1].lower()
+        with open(full, 'rb') as fh:
+            body = fh.read()
+        self._send_bytes(body, STATIC_TYPES.get(ext, 'application/octet-stream'),
+                         extra={'Cache-Control': 'no-cache'})
+
+    def _autonomy_get(self, parsed):
+        """GET routes of the autonomy layer. Returns True if handled."""
+        path = parsed.path
+        if path == '/api/bridge/info':
+            self._send_json({"bridge": "waverover_bridge", "serves_ui": SERVE_UI,
+                             "autonomy": autonomy is not None,
+                             "board": getattr(rover_esp, 'dialect', None) if rover_esp and rover_esp.connected else None,
+                             "features": ["adas", "nav", "gps", "memory", "map"] if autonomy else []})
+            return True
+        if not path.startswith(('/api/adas', '/api/nav', '/api/map', '/api/memory')):
+            return False
+        if autonomy is None:
+            self._send_json({"error": "autonomy layer unavailable (numpy missing?)"}, status_code=503)
+            return True
+        if path == '/api/adas/state':
+            st = autonomy.state()
+            self._send_json({"adas": st["adas"], "sensors": st["sensors"],
+                             "perception_fresh": st["perception_fresh"], "lidar_error": st["lidar_error"]})
+        elif path == '/api/nav/state':
+            st = autonomy.state()
+            self._send_json({"nav": st["nav"], "gps": st["gps"], "gps_error": st["gps_error"],
+                             "heading": st["heading"], "odometry": st["odometry"]})
+        elif path == '/api/map/rings':
+            self._send_json(autonomy.map_view())
+        elif path == '/api/memory/tiles':
+            self._send_json({"state": autonomy.memory.state(), "tiles": autonomy.memory.list_tiles()})
+        elif path == '/api/memory/export':
+            key = parse_qs(parsed.query).get('key', [''])[0]
+            try:
+                blob = autonomy.memory.export_tile(key)
+            except (ValueError, FileNotFoundError):
+                self._send_json({"error": "unknown tile"}, status_code=404)
+                return True
+            fname = key.replace(':', '_') + '.npz'
+            self._send_bytes(blob, 'application/octet-stream',
+                             extra={'Content-Disposition': f'attachment; filename="{fname}"'})
+        else:
+            self._send_json({"error": "Not Found"}, status_code=404)
+        return True
+
+    def _autonomy_post(self, parsed):
+        path = parsed.path
+        if not path.startswith(('/api/adas', '/api/nav', '/api/map', '/api/memory')):
+            return False
+        if autonomy is None:
+            self._send_json({"error": "autonomy layer unavailable"}, status_code=503)
+            return True
+        try:
+            if path == '/api/memory/import':
+                length = int(self.headers.get('Content-Length', 0) or 0)
+                if length <= 0 or length > 20_000_000:
+                    raise ValueError("expected an .npz tile body")
+                info = autonomy.memory.import_tile(self.rfile.read(length), autonomy.fix)
+                self._send_json({"status": "ok", **info})
+                return True
+            body = self._read_json()
+            if path == '/api/adas/config':
+                allowed = {k: v for k, v in body.items() if k in (
+                    'adas_enabled', 'aeb_enabled', 'max_speed_mps', 'ttc_brake', 'ttc_caution', 'ttc_warn',
+                    'margin_m', 'a_brake', 'deadman_manual_s', 'limp_scale')}
+                self._send_json({"status": "ok", "config": autonomy.guardian.configure(**allowed)})
+            elif path == '/api/nav/mission':
+                wps = body.get('waypoints') or []
+                if not isinstance(wps, list) or len(wps) > 200:
+                    raise ValueError("waypoints must be a list (max 200)")
+                for w in wps:
+                    lat, lon = float(w['lat']), float(w['lon'])
+                    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                        raise ValueError("waypoint out of range")
+                self._send_json({"status": "ok", "nav": autonomy.nav.set_mission(
+                    wps, float(body.get('arrival_radius_m', 2.5)))})
+            elif path == '/api/nav/start':
+                if qwen_navigator and qwen_navigator.autopilot_enabled:
+                    qwen_navigator.set_autopilot(False)
+                self._send_json({"status": "ok", "nav": autonomy.nav.start()})
+            elif path == '/api/nav/stop':
+                nav = autonomy.nav.stop()
+                if rover_esp:
+                    rover_esp.stop()
+                self._send_json({"status": "ok", "nav": nav})
+            elif path == '/api/nav/gps':
+                res = autonomy.push_gps(body['lat'], body['lon'], body.get('accuracy'),
+                                        body.get('heading'), body.get('speed'))
+                if body.get('compass') is not None:
+                    autonomy.push_compass(float(body['compass']))
+                self._send_json({"status": "ok", **res})
+            elif path == '/api/nav/compass':
+                autonomy.push_compass(float(body['compass']))
+                self._send_json({"status": "ok", "heading": autonomy.heading.as_dict()})
+            elif path == '/api/memory/forget':
+                n = autonomy.memory.forget(body.get('key') or None)
+                self._send_json({"status": "ok", "deleted": n})
+            elif path == '/api/memory/config':
+                if 'enabled' in body:
+                    autonomy.memory.enabled = bool(body['enabled'])
+                self._send_json({"status": "ok", "memory": autonomy.memory.state()})
+            else:
+                self._send_json({"error": "Not Found"}, status_code=404)
+        except (KeyError, TypeError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, status_code=400)
+        return True
+
     def do_OPTIONS(self):
         """Handle CORS preflight requests from browser."""
         self.send_response(200)
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With')
+        # Chrome Private Network Access: lets the public HTTPS dashboard reach a bridge on localhost.
+        self.send_header('Access-Control-Allow-Private-Network', 'true')
         self.send_header('Access-Control-Max-Age', '86400')
         self.send_header('Content-Length', '0')
         self.send_header('Connection', 'close')
@@ -1446,7 +1785,7 @@ class StreamHandler(BaseHTTPRequestHandler):
                     "connected": False,
                     "port": None,
                     "status": "DISCONNECTED",
-                    "message": "Hardware disconnected. Please connect Arduino Uno Q via USB-C.",
+                    "message": "Hardware disconnected. Connect the rover board (ESP32, Arduino Uno Q or custom) by USB, or enter the rover's Wi-Fi IP.",
                     "temperature": None,
                     "cpu_temp": None,
                     "cpu_temp_c": None,
@@ -1493,11 +1832,17 @@ class StreamHandler(BaseHTTPRequestHandler):
                     "temp": cpu_temp,
                     "bus_latency_ms": bus_lat,
                     "latency_ms": bus_lat,
-                    "pose": {
+                    "pose": ({
+                        "x": round(autonomy.odom.x, 3),
+                        "y": round(autonomy.odom.y, 3),
+                        "yaw_deg": round(math.degrees(autonomy.odom.yaw), 1)
+                    } if autonomy else {
                         "x": round(rover_esp.ego_x, 3),
                         "y": round(rover_esp.ego_y, 3),
                         "yaw_deg": round(math.degrees(rover_esp.ego_yaw), 1)
-                    },
+                    }),
+                    "dialect": getattr(rover_esp, "dialect", None),
+                    "adas": (autonomy.guardian.snapshot() if autonomy else None),
                     "pose_x": round(rover_esp.ego_x, 3),
                     "pose_y": round(rover_esp.ego_y, 3),
                     "yaw": round(rover_esp.ego_yaw, 3),
@@ -1556,6 +1901,12 @@ class StreamHandler(BaseHTTPRequestHandler):
             result = run_benchmark_test(target, rover_esp)
             self._send_json(result)
 
+        elif self._autonomy_get(parsed):
+            pass
+
+        elif not parsed.path.startswith('/api/'):
+            self._serve_static(parsed.path)
+
         else:
             self._send_json({"error": "Not Found"}, status_code=404)
 
@@ -1571,6 +1922,14 @@ class StreamHandler(BaseHTTPRequestHandler):
                         body_data = json.loads(self.rfile.read(length).decode('utf-8'))
                         if "ip" in body_data and body_data["ip"]:
                             rover_esp.rover_ip = str(body_data["ip"]).strip()
+                        board = str(body_data.get("board") or "").strip().lower()
+                        if board in BOARD_HINT_TO_DIALECT:
+                            rover_esp.board_hint = board
+                        port = str(body_data.get("port") or "").strip()
+                        # Only accept a real device name typed by the user, not the UI's "Auto-Detect" label.
+                        if port and " " not in port and len(port) < 64 and (
+                                port.upper().startswith("COM") or port.startswith("/dev/")):
+                            rover_esp.port = port
                     except Exception:
                         pass
                 rover_esp.user_disconnected = False
@@ -1579,6 +1938,7 @@ class StreamHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "connected": bool(rover_esp and rover_esp.connected),
                 "hardware": rover_esp.mcu_type if rover_esp else "Disconnected",
+                "dialect": getattr(rover_esp, 'dialect', None),
                 "port": getattr(rover_esp, 'port', None),
                 "rover_ip": getattr(rover_esp, 'rover_ip', '192.168.4.1')
             })
@@ -1689,6 +2049,8 @@ class StreamHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "ok", "autopilot_active": enable, "mode": mode})
             except Exception as e:
                 self._send_text(str(e), status_code=400)
+        elif self._autonomy_post(parsed):
+            pass
         else:
             self._send_json({"error": "Not Found"}, status_code=404)
 
@@ -1705,7 +2067,25 @@ def main():
     parser.add_argument("--baud", type=int, default=115200, help="Baud rate (default: 115200)")
     parser.add_argument("--camera", type=int, default=0, help="Camera device index (default: 0)")
     parser.add_argument("--web-port", type=int, default=8081, help="HTTP MJPEG & REST port (default: 8081)")
+    parser.add_argument("--host", type=str, default="0.0.0.0", help="Bind address (default 0.0.0.0 = reachable on the LAN)")
+    parser.add_argument("--board", type=str, default=None, choices=sorted(BOARD_HINT_TO_DIALECT),
+                        help="Board hint: esp32 (Waveshare factory firmware), arduino-uno-q, custom, ...")
+    parser.add_argument("--profile", type=str, default="rover", choices=["rover", "car"], help="3-ring scale")
+    parser.add_argument("--max-speed", type=float, default=0.5, help="Rover speed (m/s) at full command")
+    parser.add_argument("--lidar", type=str, default=None, help="LiDAR serial port (LD19/LD06/RPLIDAR)")
+    parser.add_argument("--lidar-type", type=str, default="ld19", choices=["ld19", "ld06", "rplidar"])
+    parser.add_argument("--lidar-yaw", type=float, default=0.0, help="LiDAR mounting yaw offset (deg)")
+    parser.add_argument("--gps", type=str, default=None, help="NMEA GPS serial port (e.g. COM7, /dev/ttyACM0)")
+    parser.add_argument("--gps-baud", type=int, default=9600)
+    parser.add_argument("--cam-hfov", type=float, default=62.0, help="Camera horizontal FOV (deg)")
+    parser.add_argument("--cam-height", type=float, default=0.12, help="Camera lens height above ground (m)")
+    parser.add_argument("--cam-pitch", type=float, default=0.0, help="Camera pitch, + = looking down (deg)")
+    parser.add_argument("--no-ui", action="store_true", help="Do not serve the dashboard from this bridge")
+    parser.add_argument("--cert", type=str, default=None, help="TLS certificate (PEM) to serve HTTPS, e.g. from mkcert")
+    parser.add_argument("--key", type=str, default=None, help="TLS private key (PEM) for --cert")
     args = parser.parse_args()
+    global autonomy, SERVE_UI
+    SERVE_UI = not args.no_ui
 
     print("=================================================================")
     print("  🚀 Starting Waveshare WAVE ROVER + Qwen3-VL Vision Navigator")
@@ -1715,6 +2095,7 @@ def main():
     print("=================================================================")
 
     # Initialize Hardware Subsystems
+    WaveRoverESP32._initial_board_hint = args.board
     rover_esp = WaveRoverESP32(port=args.port, baudrate=args.baud)
     grid_engine = FoveatedGridEngine()
     
@@ -1727,6 +2108,37 @@ def main():
 
     cam_streamer = LiveCameraStreamer(camera_index=args.camera, width=640, height=480, qwen_nav=qwen_navigator)
 
+    # Ring-based ADAS / navigation / place memory (every drive command goes through it)
+    if AutonomyHost is not None and np is not None:
+        def _auto_drive(l, r, source):
+            rover_esp.drive(l * 255.0, r * 255.0, source=source)
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        autonomy = AutonomyHost(_auto_drive, rover_esp.stop, profile=args.profile,
+                                memory_dir=os.path.join(repo_root, "results", "place_memory"),
+                                max_speed_mps=args.max_speed, track_m=rover_esp.track_width,
+                                camera=CameraRanger(hfov_deg=args.cam_hfov, height_m=args.cam_height,
+                                                    pitch_deg=args.cam_pitch))
+        if args.lidar:
+            autonomy.attach_lidar(args.lidar, args.lidar_type, mount_yaw_deg=args.lidar_yaw)
+        if args.gps:
+            autonomy.attach_gps(args.gps, args.gps_baud)
+        rover_esp.autonomy = autonomy
+        cam_streamer.on_frame = autonomy.on_camera
+        cam_streamer.overlay = draw_adas_overlay
+        # Keep perceiving (camera on) whenever something may drive the motors.
+        cam_streamer.demand = lambda: bool(
+            rover_esp.connected and (
+                (qwen_navigator and qwen_navigator.autopilot_enabled)
+                or autonomy.nav.mission.state in ("ACTIVE", "BLOCKED", "NO_FIX")
+                or (autonomy.guardian.cfg.adas_enabled and time.time() - autonomy.guardian.last_manual_at < 5.0)))
+        if qwen_navigator:
+            qwen_navigator.suspended = lambda: autonomy.nav.mission.state in ("ACTIVE", "BLOCKED", "NO_FIX")
+        autonomy.start()
+        print(f"[AUTONOMY] 3-ring ADAS/nav/memory online (profile={args.profile}, "
+              f"rings={[ (s.min_range, s.max_range, s.cell) for s in autonomy.map.specs ]}).")
+    else:
+        print("[AUTONOMY] numpy/autonomy package unavailable — ADAS disabled, commands pass unfiltered.")
+
     # Start Background Workers
     t_esp = threading.Thread(target=rover_esp.read_telemetry_loop, daemon=True)
     t_esp.start()
@@ -1736,7 +2148,18 @@ def main():
 
     # Start Video & REST Server (Multithreaded to handle MJPEG streaming + concurrent API calls)
     port = args.web_port
-    server = ThreadingHTTPServer(('0.0.0.0', port), StreamHandler)
+    server = ThreadingHTTPServer((args.host, port), StreamHandler)
+    scheme = "http"
+    if args.cert and args.key:
+        # HTTPS lets a phone on the LAN use its GPS/compass with the bridge's own page
+        # (browsers only expose geolocation to secure pages).
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(args.cert, args.key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        scheme = "https"
+    if SERVE_UI:
+        print(f"[BRIDGE] Dashboard (same-origin, works on LAN) -> {scheme}://<this-machine-ip>:{port}/")
     print(f"[BRIDGE] Live Camera MJPEG Stream  -> http://0.0.0.0:{port}/video_feed")
     print(f"[BRIDGE] Rover Telemetry & Status -> http://0.0.0.0:{port}/api/rover/status")
     print(f"[BRIDGE] Teleop Motor Control API -> http://0.0.0.0:{port}/api/rover/teleop")

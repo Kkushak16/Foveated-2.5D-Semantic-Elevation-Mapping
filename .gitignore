@@ -34,3 +34,6 @@ build/
 *.pt
 *.log
 WAVE_ROVER_FACTORY*/
+
+# Place memory tiles contain real location data from rover runs
+results/place_memory/

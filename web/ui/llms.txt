@@ -1,0 +1,17 @@
+# Foveated 2.5D LiDAR Perception
+
+> Real-time perception for vehicles and small rovers. A dense LiDAR point cloud (or camera detections) is projected into three concentric ego-centric ring buffers — fine cells near the vehicle, coarse cells far away — each cell storing min/max height, Kalman-filtered ground height, semantic class and a confidence that decays when not re-observed.
+
+## Key facts
+- Ring spec (road vehicle): Ring 0 = 0-10 m at 5 cm, Ring 1 = 10-30 m at 15 cm, Ring 2 = 30-100 m at 50 cm, 400x400 cells each. Rover profile: 0-1.5 m at 2 cm, 1.5-5 m at 5 cm, 5-20 m at 20 cm.
+- Safety supervisor ("RingGuardian"): every drive command is checked against the ring map; time-to-collision decides automatic emergency braking (Ring 0), speed limiting (Ring 1) and warnings (Ring 2); a deadman stops unrefreshed manual commands.
+- Navigation: GPS waypoint missions set on a web map; a Vector Field Histogram over Rings 0-1 steers around obstacles.
+- Place memory: places are saved as compressed geohash tiles when the rover leaves and recalled as a cautious prior when it returns; tiles can be exported to and imported from the user's device.
+- Hardware: Waveshare WAVE ROVER (factory ESP32 JSON firmware), Arduino Uno Q / Arduino with this project's firmware, custom JSON boards; LD19/LD06/RPLIDAR LiDAR; USB cameras; NMEA GPS.
+- In-browser object detection: MediaPipe EfficientDet-Lite0 (COCO classes incl. car, truck, bus, person, bicycle) when no local YOLO server runs.
+
+## Links
+- [Live dashboard](https://kkushak16.github.io/Foveated-2.5D-Semantic-Elevation-Mapping/): landing page, simulator HUD and the Connect Hardware wizard with ADAS, GPS missions and place memory.
+- [Source code](https://github.com/Kkushak16/Foveated-2.5D-Semantic-Elevation-Mapping): Python bridge, autonomy package, C++/CUDA grid engine, Arduino firmware.
+- [Autonomy design notes](https://github.com/Kkushak16/Foveated-2.5D-Semantic-Elevation-Mapping/blob/main/07_autonomy_adas_gps_memory.md): how ADAS, GPS navigation and place memory map onto the three rings.
+- [Master context](https://github.com/Kkushak16/Foveated-2.5D-Semantic-Elevation-Mapping/blob/main/00_master_context.md): the original 3-ring grid specification.
