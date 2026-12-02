@@ -73,18 +73,18 @@
             tempNote: 'Read via: vcgencmd measure_temp'
         },
         'esp32': {
-            title: '📡 ESP32 (Wave Rover factory board) — Setup Guide',
+            title: '📡 ESP32 (Wi-Fi, battery powered) — Setup Guide',
             steps: [
-                'Keep the Waveshare <b>factory firmware</b> — no flashing needed. The bridge speaks its JSON protocol (<code>{"T":1,"L":0.3,"R":0.3}</code> speed, <code>{"T":130}</code> feedback).',
-                'Connect the rover’s ESP32 to your laptop with a USB cable (data cable, not charge-only).',
-                'Install the USB-serial driver if Windows shows no COM port: CP210x (Silicon Labs) or CH340 (WCH), depending on your board.',
-                'Device Manager → Ports shows the COM port (e.g. <code>COM6</code>). You can type it in the Serial Port box below, or leave Auto-Detect.',
-                'Start the bridge: <code>python python/waverover_bridge.py --board esp32</code> (or add <code>--port COM6</code>). The bridge opens the port without toggling DTR/RTS, so the ESP32 is not reset into its bootloader.',
-                'Over Wi-Fi instead: join the rover’s hotspot (default IP <code>192.168.4.1</code>) and enter that IP below.',
-                'Click <b>Connect</b>. The wheels twitch left/right once to confirm the link.'
+                'Parts: ESP32 DevKit V1, TB6612FNG (or L298N) motor driver, 2 gear motors, 2S Li-ion pack with BMS, 5 V buck converter, optional HC-SR04 distance sensor, wheel encoders and an ESP32-CAM for video. Full wiring: <code>firmware/README.md</code>.',
+                'Power from the battery: battery → switch → fuse → motor driver; battery → 5 V buck → ESP32 5V/VIN (and ESP32-CAM 5V). Connect all grounds together. Never run motors from the ESP32’s 3.3 V pin.',
+                'Edit <code>firmware/esp32_rover/config.h</code>: your Wi-Fi name and password (leave empty to use the rover’s own hotspot <code>Foveated-Rover</code>, password <code>rover1234</code>, IP <code>192.168.4.1</code>).',
+                'Flash once over USB: Arduino IDE → board “ESP32 Dev Module” → open <code>firmware/esp32_rover/esp32_rover.ino</code> → Upload. Later updates can go over Wi-Fi (OTA).',
+                'For video, flash <code>firmware/esp32_cam_stream</code> to the ESP32-CAM (board “AI Thinker ESP32-CAM”, partition “Huge APP”). Its stream is <code>http://foveated-cam.local:81/stream</code>.',
+                'Unplug USB, switch the battery on. Quick test from a phone: open <code>http://foveated-rover.local/</code> and drive with the on-page buttons.',
+                'Full system on the laptop: <code>python python/waverover_bridge.py --board esp32 --rover-ip foveated-rover.local --camera-url http://foveated-cam.local:81/stream</code>, open <code>http://localhost:8081/</code>, put the same addresses in the boxes below and click <b>Connect</b>.'
             ],
-            tempType: 'ESP32 Internal Sensor',
-            tempNote: 'Reported by the firmware feedback when available'
+            tempType: 'Battery voltage',
+            tempNote: 'Reported by the firmware from the battery divider on GPIO 36'
         },
         'custom': {
             title: '⚙️ Custom Board — Setup Guide',
@@ -138,7 +138,7 @@
                     'arduino-uno-q': 'Arduino Uno Q (Recommended)',
                     'arduino-uno-r4': 'Arduino Uno R3 / R4',
                     'raspberry-pi': 'Raspberry Pi 4 / 5',
-                    'esp32': 'ESP32 (Wave Rover Onboard)',
+                    'esp32': 'ESP32 (Wi-Fi, battery)',
                     'custom': 'Custom MCU / Robot'
                 };
                 lbl.textContent = names[dev] || dev;
@@ -244,7 +244,7 @@
                 'arduino-uno-q': 'Arduino Uno Q (Recommended)',
                 'arduino-uno-r4': 'Arduino Uno R3 / R4',
                 'raspberry-pi': 'Raspberry Pi 4 / 5',
-                'esp32': 'ESP32 (Wave Rover Onboard)',
+                'esp32': 'ESP32 (Wi-Fi, battery)',
                 'custom': 'Custom MCU / Robot'
             };
             lbl.textContent = names[deviceId] || deviceId;
@@ -334,6 +334,7 @@
         if (window.BridgeAPI && (window.BridgeAPI.sameOrigin || window.BridgeAPI.proxy)) hwBridgeHost = window.BridgeAPI.base();
         const roverIp = (document.getElementById('hw-rover-ip')?.value || '192.168.4.1').trim();
         const typedPort = (document.getElementById('hw-serial-port')?.value || '').trim();
+        const cameraUrl = (document.getElementById('hw-camera-url')?.value || '').trim();
         const btn = document.getElementById('hw-btn-connect');
         const btnDis = document.getElementById('hw-btn-disconnect');
         if (btn) {
@@ -354,7 +355,8 @@
                     body: JSON.stringify({
                         ip: roverIp,
                         board: hwSelectedDevice || null,
-                        port: /^(COM\d+|\/dev\/\S+)$/i.test(typedPort) ? typedPort : null
+                        port: /^(COM\d+|\/dev\/\S+)$/i.test(typedPort) ? typedPort : null,
+                        camera_url: /^(https?|rtsp):\/\//i.test(cameraUrl) ? cameraUrl : null
                     })
                 });
             } catch (_) {}
@@ -1545,7 +1547,7 @@
             if (hostField) hostField.value = hwBridgeHost;
         }
         if (window.BridgeAPI && !window.BridgeAPI.sameOrigin && !window.BridgeAPI.proxy
-            && /\.github\.io$/i.test(location.hostname)) {
+            && window.BridgeAPI.publicHost) {
             return; // public site: wait for the user to start the bridge and press Connect
         }
         try {

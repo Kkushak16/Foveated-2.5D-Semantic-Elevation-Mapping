@@ -1669,3 +1669,6 @@ body:has(#hardware-view.active) {
 .faq-item summary::after { content: '+'; float: right; color: #38bdf8; }
 .faq-item[open] summary::after { content: '−'; }
 .faq-item p { margin: 0; padding: 0 18px 16px; color: #cbd5e1; line-height: 1.6; font-size: 0.92rem; }
+.ap-calib { margin-top: 8px; color: #cbd5e1; font-size: 0.78rem; }
+.ap-calib summary { cursor: pointer; color: #38bdf8; }
+.ap-calib input[type="number"] { width: 64px; background: rgba(0,0,0,0.4); color: #f8fafc; border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; padding: 3px 6px; }

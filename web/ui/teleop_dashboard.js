@@ -2994,6 +2994,15 @@ window.addEventListener('DOMContentLoaded', () => {
     });
 });
 
+// Menu link "GPS & ADAS": the mission map lives in Connect Hardware → step 3.
+function openGpsPanel() {
+    showPageView('hardware');
+    if (typeof window.hwGoToStep === 'function') window.hwGoToStep(3);
+    setTimeout(() => document.getElementById('ap-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
+    try { history.replaceState(null, '', '#gps'); } catch (e) { /* noop */ }
+}
+window.openGpsPanel = openGpsPanel;
+
 function showPageView(viewId) {
     if (viewId === 'dashboard' || viewId === 'hardware') ensureEngine();
     document.querySelectorAll('.page-view').forEach(view => view.classList.remove('active'));
@@ -3617,7 +3626,9 @@ window.switchCodeTab = switchCodeTab;
     window.addEventListener('DOMContentLoaded', () => {
         (window.BridgeAPI ? window.BridgeAPI.ready : Promise.resolve()).then(detectPlatform);
         const initialHash = window.location.hash.replace(/^#/, '');
-        if (initialHash === 'hardware') {
+        if (initialHash === 'gps') {
+            openGpsPanel();
+        } else if (initialHash === 'hardware') {
             showPageView('hardware');
         } else if (initialHash === 'dashboard') {
             showPageView('dashboard');

@@ -236,6 +236,20 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(nav.step(GpsFix(), 0.0), (0.0, 0.0))
         self.assertEqual(nav.mission.state, "NO_FIX")
 
+    def test_encoder_odometry_straight_and_turn(self):
+        from autonomy import Odometry
+        o = Odometry(track_m=0.15)
+        t = time.time() - 10.0  # samples from 10 s ago
+        o.apply_encoders(0, 0, 20, 0.065, now=t)
+        o.apply_encoders(20, 20, 20, 0.065, now=t + 1.0)      # one wheel turn, both sides
+        self.assertAlmostEqual(o.x, math.pi * 0.065, places=4)
+        self.assertEqual(o.source, "commands")                # timestamps are in the past
+        x0 = o.x
+        o.step(time.time())                                   # stale encoders -> command mode, no motion
+        self.assertAlmostEqual(o.x, x0, places=6)
+        o.apply_encoders(10, 30, 20, 0.065, now=t + 2.0)     # right wheel faster -> turn left
+        self.assertGreater(o.yaw, 0)
+
     def test_heading_from_gps_track(self):
         hf = HeadingFusion()
         fix = GpsFix(lat=27.0, lon=78.0, accuracy_m=1.0, t=time.time())

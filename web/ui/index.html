@@ -5,20 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Foveated 2.5D LiDAR Perception — 3-Ring Grid, Rover ADAS &amp; GPS Navigation</title>
     <meta name="description" content="Real-time foveated 2.5D LiDAR and camera perception: a 3-ring ego-centric elevation grid, car-style collision braking for small rovers, GPS waypoint navigation, place memory and in-browser object detection.">
-    <link rel="canonical" href="https://kkushak16.github.io/Foveated-2.5D-Semantic-Elevation-Mapping/">
+    <link rel="canonical" href="https://foveated-lidar-perception.vercel.app/">
     <meta name="robots" content="index, follow, max-image-preview:large">
     <meta name="theme-color" content="#0b1220">
     <meta property="og:type" content="website">
     <meta property="og:title" content="Foveated 2.5D LiDAR Perception Dashboard">
     <meta property="og:description" content="3-ring foveated LiDAR grid, rover ADAS with automatic emergency braking, GPS missions and in-browser car and pedestrian detection.">
-    <meta property="og:url" content="https://kkushak16.github.io/Foveated-2.5D-Semantic-Elevation-Mapping/">
-    <meta property="og:image" content="https://kkushak16.github.io/Foveated-2.5D-Semantic-Elevation-Mapping/og-image.png">
+    <meta property="og:url" content="https://foveated-lidar-perception.vercel.app/">
+    <meta property="og:image" content="https://foveated-lidar-perception.vercel.app/og-image.png">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Foveated 2.5D LiDAR Perception Dashboard">
     <meta name="twitter:description" content="3-ring foveated LiDAR grid, rover ADAS, GPS missions and in-browser object detection.">
-    <meta name="twitter:image" content="https://kkushak16.github.io/Foveated-2.5D-Semantic-Elevation-Mapping/og-image.png">
+    <meta name="twitter:image" content="https://foveated-lidar-perception.vercel.app/og-image.png">
     <link rel="icon" href="favicon.svg" type="image/svg+xml">
-    <script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "SoftwareApplication", "name": "Foveated 2.5D LiDAR Perception Dashboard", "applicationCategory": "DeveloperApplication", "operatingSystem": "Web browser; Python bridge on Windows, Linux, Raspberry Pi or Jetson", "url": "https://kkushak16.github.io/Foveated-2.5D-Semantic-Elevation-Mapping/", "description": "Real-time foveated 2.5D LiDAR and camera perception with a 3-ring ego-centric grid, car-style ADAS for small rovers, GPS waypoint navigation and place memory.", "codeRepository": "https://github.com/Kkushak16/Foveated-2.5D-Semantic-Elevation-Mapping", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "INR"}}, {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "What is foveated 2.5D LiDAR grid mapping?", "acceptedAnswer": {"@type": "Answer", "text": "It turns a dense 3D LiDAR point cloud into a lightweight 2.5D elevation grid that is detailed near the vehicle and coarser far away, like human foveated vision. Each cell stores minimum and maximum height, Kalman-filtered ground height, a semantic class and a confidence that decays when the cell is not re-observed."}}, {"@type": "Question", "name": "What are the three rings?", "acceptedAnswer": {"@type": "Answer", "text": "Three concentric ego-centric ring buffers. On a road vehicle: Ring 0 covers 0-10 m at 5 cm cells, Ring 1 covers 10-30 m at 15 cm, and Ring 2 covers 30-100 m at 50 cm, each a 400 x 400 grid. A small rover uses the same structure scaled to 0-1.5 m, 1.5-5 m and 5-20 m."}}, {"@type": "Question", "name": "How does the rover avoid collisions?", "acceptedAnswer": {"@type": "Answer", "text": "Every drive command, manual or autonomous, passes through a safety supervisor. It projects the commanded path through the ring map, computes the free distance and time-to-collision, and then brakes automatically in Ring 0, limits speed in Ring 1 and warns in Ring 2. A deadman stops the rover if manual commands stop arriving."}}, {"@type": "Question", "name": "Which hardware is supported?", "acceptedAnswer": {"@type": "Answer", "text": "The Waveshare WAVE ROVER with its factory ESP32 firmware, an Arduino Uno Q or other Arduino running this project's firmware, and custom boards that speak a simple JSON protocol over USB serial or Wi-Fi. LD19, LD06 and RPLIDAR LiDARs, USB cameras and NMEA GPS modules can be attached to the bridge computer (laptop, Raspberry Pi or Jetson)."}}, {"@type": "Question", "name": "Can the rover drive to a GPS destination?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Drop waypoints on the map in the Connect Hardware view and start the mission. GPS gives the distance and bearing to each waypoint; the local planner steers around obstacles using the near and mid rings, and the safety supervisor can still stop it at any time."}}, {"@type": "Question", "name": "Does the website detect cars and people without a server?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. When no local YOLO server is running, the dashboard runs a MediaPipe EfficientDet-Lite0 object detector inside the browser. It recognises cars, trucks, buses, people, bicycles, chairs and other common objects, and camera frames never leave the device."}}, {"@type": "Question", "name": "How does the rover remember places?", "acceptedAnswer": {"@type": "Answer", "text": "The live rings forget unobserved cells within seconds through confidence decay. When the rover leaves a place, the confident obstacle cells are saved as a small compressed tile keyed by GPS geohash. On return they are recalled as a cautious prior. Tiles can be downloaded to your own device and uploaded again later."}}]}]}</script>
+    <script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "SoftwareApplication", "name": "Foveated 2.5D LiDAR Perception Dashboard", "applicationCategory": "DeveloperApplication", "operatingSystem": "Web browser; Python bridge on Windows, Linux, Raspberry Pi or Jetson", "url": "https://foveated-lidar-perception.vercel.app/", "description": "Real-time foveated 2.5D LiDAR and camera perception with a 3-ring ego-centric grid, car-style ADAS for small rovers, GPS waypoint navigation and place memory.", "codeRepository": "https://github.com/Kkushak16/Foveated-2.5D-Semantic-Elevation-Mapping", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "INR"}}, {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "What is foveated 2.5D LiDAR grid mapping?", "acceptedAnswer": {"@type": "Answer", "text": "It turns a dense 3D LiDAR point cloud into a lightweight 2.5D elevation grid that is detailed near the vehicle and coarser far away, like human foveated vision. Each cell stores minimum and maximum height, Kalman-filtered ground height, a semantic class and a confidence that decays when the cell is not re-observed."}}, {"@type": "Question", "name": "What are the three rings?", "acceptedAnswer": {"@type": "Answer", "text": "Three concentric ego-centric ring buffers. On a road vehicle: Ring 0 covers 0-10 m at 5 cm cells, Ring 1 covers 10-30 m at 15 cm, and Ring 2 covers 30-100 m at 50 cm, each a 400 x 400 grid. A small rover uses the same structure scaled to 0-1.5 m, 1.5-5 m and 5-20 m."}}, {"@type": "Question", "name": "How does the rover avoid collisions?", "acceptedAnswer": {"@type": "Answer", "text": "Every drive command, manual or autonomous, passes through a safety supervisor. It projects the commanded path through the ring map, computes the free distance and time-to-collision, and then brakes automatically in Ring 0, limits speed in Ring 1 and warns in Ring 2. A deadman stops the rover if manual commands stop arriving."}}, {"@type": "Question", "name": "Which hardware is supported?", "acceptedAnswer": {"@type": "Answer", "text": "An ESP32 running this project&#x27;s Wi-Fi firmware (battery powered, with an optional ESP32-CAM for live video), an Arduino Uno Q or other Arduino running this project's firmware, and custom boards that speak a simple JSON protocol over USB serial or Wi-Fi. LD19, LD06 and RPLIDAR LiDARs, USB cameras and NMEA GPS modules can be attached to the bridge computer (laptop, Raspberry Pi or Jetson)."}}, {"@type": "Question", "name": "Can the rover drive to a GPS destination?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Drop waypoints on the map in the Connect Hardware view and start the mission. GPS gives the distance and bearing to each waypoint; the local planner steers around obstacles using the near and mid rings, and the safety supervisor can still stop it at any time."}}, {"@type": "Question", "name": "Does the website detect cars and people without a server?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. When no local YOLO server is running, the dashboard runs a MediaPipe EfficientDet-Lite0 object detector inside the browser. It recognises cars, trucks, buses, people, bicycles, chairs and other common objects, and camera frames never leave the device."}}, {"@type": "Question", "name": "How does the rover remember places?", "acceptedAnswer": {"@type": "Answer", "text": "The live rings forget unobserved cells within seconds through confidence decay. When the rover leaves a place, the confident obstacle cells are saved as a small compressed tile keyed by GPS geohash. On return they are recalled as a cautious prior. Tiles can be downloaded to your own device and uploaded again later."}}]}]}</script>
     <link rel="stylesheet" href="styles.css?v=3">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -52,6 +52,7 @@
             <a href="#benchmarks" data-scroll-to="benchmarks">Telemetry Specs</a>
             <a href="#faq" data-scroll-to="faq">FAQ</a>
             <a href="#" onclick="event.preventDefault(); showPageView('hardware')">Connect Hardware</a>
+            <a href="#gps" onclick="event.preventDefault(); openGpsPanel()">GPS &amp; ADAS</a>
         </div>
 
         <div class="nav-actions">
@@ -303,7 +304,7 @@ void process_scan(const FoveatedPointBuffer& scan) {
                 </details>
                 <details class="faq-item">
                     <summary>Which hardware is supported?</summary>
-                    <p>The Waveshare WAVE ROVER with its factory ESP32 firmware, an Arduino Uno Q or other Arduino running this project&#x27;s firmware, and custom boards that speak a simple JSON protocol over USB serial or Wi-Fi. LD19, LD06 and RPLIDAR LiDARs, USB cameras and NMEA GPS modules can be attached to the bridge computer (laptop, Raspberry Pi or Jetson).</p>
+                    <p>An ESP32 running this project&#x27;s Wi-Fi firmware (battery powered, with an optional ESP32-CAM for live video), an Arduino Uno Q or other Arduino running this project&#x27;s firmware, and custom boards that speak a simple JSON protocol over USB serial or Wi-Fi. LD19, LD06 and RPLIDAR LiDARs, USB cameras and NMEA GPS modules can be attached to the bridge computer (laptop, Raspberry Pi or Jetson).</p>
                 </details>
                 <details class="faq-item">
                     <summary>Can the rover drive to a GPS destination?</summary>
@@ -1052,7 +1053,7 @@ void process_scan(const FoveatedPointBuffer& scan) {
                 <div class="hw-spec-grid">
                     <div class="hw-spec-item">
                         <div class="hw-spec-name">🤖 Microcontrollers</div>
-                        <div class="hw-spec-desc"><strong>Arduino Uno Q</strong> (Flagship USB-C), Arduino Uno R3 / R4 WiFi, ESP32 Onboard, STM32, Teensy, RP2040. Communicates via JSON-Serial at 115200 baud.</div>
+                        <div class="hw-spec-desc"><strong>Arduino Uno Q</strong> (Flagship USB-C), Arduino Uno R3 / R4 WiFi, ESP32 (Wi-Fi firmware), STM32, Teensy, RP2040. Communicates via JSON-Serial at 115200 baud.</div>
                     </div>
                     <div class="hw-spec-item">
                         <div class="hw-spec-name">🍓 Companion SBCs</div>
@@ -1148,11 +1149,11 @@ void process_scan(const FoveatedPointBuffer& scan) {
                         </div>
                     </div>
 
-                    <!-- ESP32 Factory -->
+                    <!-- ESP32 (firmware/esp32_rover) -->
                     <div class="hw-card" onclick="hwSelectDevice('esp32')" id="hw-card-esp32">
                         <div class="hw-card-icon">📡</div>
-                        <div class="hw-card-title">ESP32 (Wave Rover Onboard)</div>
-                        <div class="hw-card-desc">The Waveshare Wave Rover factory pre-installed dual-core ESP32 board. Connects via Micro-USB serial or WiFi access point with internal temperature sensing.</div>
+                        <div class="hw-card-title">ESP32 (Wi-Fi, battery powered)</div>
+                        <div class="hw-card-desc">An ESP32 DevKit running <code>firmware/esp32_rover</code> on battery power: driven over Wi-Fi, reports battery, distance sensor and wheel encoders. Add an ESP32-CAM for live video.</div>
                         <div class="hw-card-actions">
                             <button class="hw-card-btn-instruct" onclick="event.stopPropagation(); hwSelectDevice('esp32');">
                                 📖 Instructions
@@ -1235,7 +1236,11 @@ void process_scan(const FoveatedPointBuffer& scan) {
                         </div>
                         <div>
                             <label style="font-size: 0.72rem; color: var(--text-muted); display: block; margin-bottom: 6px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;">Rover Wi-Fi / ESP32 IP</label>
-                            <input type="text" class="hw-input" id="hw-rover-ip" value="192.168.4.1" placeholder="192.168.4.1" style="min-width:140px;">
+                            <input type="text" class="hw-input" id="hw-rover-ip" value="192.168.4.1" placeholder="foveated-rover.local or 192.168.4.1" style="min-width:140px;">
+                        </div>
+                        <div>
+                            <label for="hw-camera-url" style="font-size: 0.72rem; color: var(--text-muted); display: block; margin-bottom: 6px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;">Camera Stream (ESP32-CAM, optional)</label>
+                            <input type="text" class="hw-input" id="hw-camera-url" value="" placeholder="http://foveated-cam.local:81/stream" style="min-width:220px;">
                         </div>
                         <div>
                             <label style="font-size: 0.72rem; color: var(--text-muted); display: block; margin-bottom: 6px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;">Serial Port / Auto-Detect</label>
@@ -1467,63 +1472,6 @@ void process_scan(const FoveatedPointBuffer& scan) {
                         </div>
                     </div>
 
-                    <!-- Autonomy: ADAS / GPS mission / place memory (python/autonomy) -->
-                    <div class="hw-connect-panel ap-panel" id="ap-panel">
-                        <div class="ap-head">
-                            <h3>Autonomy · 3-Ring ADAS, GPS Missions &amp; Place Memory</h3>
-                            <span id="ap-bridge" class="ap-muted">Checking bridge…</span>
-                        </div>
-                        <div class="ap-grid">
-                            <section class="ap-card" aria-labelledby="ap-adas-title">
-                                <h4 id="ap-adas-title">Collision safety (ADAS)</h4>
-                                <div class="ap-zone-row"><span id="ap-zone" class="ap-zone">IDLE</span><span id="ap-zone-text">Stopped</span></div>
-                                <canvas id="ap-rings" width="360" height="200" aria-label="Live 3-ring obstacle map ahead of the rover" role="img"></canvas>
-                                <p id="ap-cells" class="ap-muted">—</p>
-                                <dl class="ap-stats">
-                                    <div><dt>Time to collision</dt><dd id="ap-ttc">—</dd></div>
-                                    <div><dt>Free distance</dt><dd id="ap-dfree">—</dd></div>
-                                    <div><dt>Stopping distance</dt><dd id="ap-dstop">—</dd></div>
-                                    <div><dt>Speed allowed</dt><dd id="ap-scale">—</dd></div>
-                                    <div class="ap-wide"><dt>Critical ring</dt><dd id="ap-ring">—</dd></div>
-                                    <div class="ap-wide"><dt>Warnings</dt><dd id="ap-warnings">none</dd></div>
-                                    <div class="ap-wide"><dt>Sensors</dt><dd id="ap-sensors">—</dd></div>
-                                    <div class="ap-wide"><dt>Interventions</dt><dd id="ap-counters">—</dd></div>
-                                </dl>
-                                <label class="ap-toggle"><input type="checkbox" id="ap-adas-toggle" checked> Speed limiting &amp; warnings</label>
-                                <label class="ap-toggle"><input type="checkbox" id="ap-aeb-toggle" checked> Automatic emergency braking</label>
-                            </section>
-                            <section class="ap-card" aria-labelledby="ap-nav-title">
-                                <h4 id="ap-nav-title">GPS mission</h4>
-                                <p class="ap-muted">Click the map to drop waypoints in order, then start. The rover drives there on its own and steers around obstacles; braking still overrides it.</p>
-                                <div id="ap-map" class="ap-map" aria-label="Mission map"></div>
-                                <div class="ap-row">
-                                    <span id="ap-wp-count" class="ap-muted">0 waypoints</span>
-                                    <button type="button" id="ap-wp-undo" class="hw-btn-secondary">Undo</button>
-                                    <button type="button" id="ap-wp-clear" class="hw-btn-secondary">Clear</button>
-                                    <label class="ap-muted">Arrive within <input type="number" id="ap-radius" value="2.5" min="1" max="20" step="0.5"> m</label>
-                                </div>
-                                <div class="ap-row">
-                                    <button type="button" id="ap-mission-start" class="hw-btn-primary">▶ Start mission</button>
-                                    <button type="button" id="ap-mission-stop" class="hw-btn-secondary">■ Stop</button>
-                                    <button type="button" id="ap-gps-btn" class="hw-btn-secondary">📍 Use this device's GPS</button>
-                                </div>
-                                <p id="ap-nav-status" class="ap-status">Mission: IDLE</p>
-                                <p id="ap-gps" class="ap-muted">GPS: no fix</p>
-                            </section>
-                            <section class="ap-card" aria-labelledby="ap-mem-title">
-                                <h4 id="ap-mem-title">Place memory</h4>
-                                <p class="ap-muted">Places are remembered when the rover leaves them and recalled (as extra caution only) when it returns. Save them to this device to free the rover, and restore them later.</p>
-                                <p id="ap-mem-summary" class="ap-status">—</p>
-                                <ul id="ap-mem-list" class="ap-mem-list"></ul>
-                                <div class="ap-row">
-                                    <label class="ap-toggle"><input type="checkbox" id="ap-mem-toggle" checked> Remember places</label>
-                                    <label class="hw-btn-secondary ap-file">Restore from device…<input type="file" id="ap-mem-import" accept=".npz"></label>
-                                    <button type="button" id="ap-mem-forget-all" class="hw-btn-secondary">Forget all</button>
-                                </div>
-                            </section>
-                        </div>
-                    </div>
-
                     <!-- 3D Spatial Simulation & Hardware Compute Benchmark Engine -->
                     <div class="hw-connect-panel" style="margin-top: 14px; background: linear-gradient(135deg, rgba(15,23,42,0.85) 0%, rgba(30,41,59,0.7) 100%); border: 1px solid rgba(56,189,248,0.25); border-radius: 12px; padding: 16px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
@@ -1580,6 +1528,73 @@ void process_scan(const FoveatedPointBuffer& scan) {
                     </div>
 
                 </div>
+
+                    <!-- Autonomy: ADAS / GPS mission / place memory (python/autonomy) -->
+                    <div class="hw-connect-panel ap-panel" id="ap-panel" style="scroll-margin-top: 80px;">
+                        <div class="ap-head">
+                            <h3>Autonomy · 3-Ring ADAS, GPS Missions &amp; Place Memory</h3>
+                            <span id="ap-bridge" class="ap-muted">Checking bridge…</span>
+                        </div>
+                        <div class="ap-grid">
+                            <section class="ap-card" aria-labelledby="ap-adas-title">
+                                <h4 id="ap-adas-title">Collision safety (ADAS)</h4>
+                                <div class="ap-zone-row"><span id="ap-zone" class="ap-zone">IDLE</span><span id="ap-zone-text">Stopped</span></div>
+                                <canvas id="ap-rings" width="360" height="200" aria-label="Live 3-ring obstacle map ahead of the rover" role="img"></canvas>
+                                <p id="ap-cells" class="ap-muted">—</p>
+                                <dl class="ap-stats">
+                                    <div><dt>Time to collision</dt><dd id="ap-ttc">—</dd></div>
+                                    <div><dt>Free distance</dt><dd id="ap-dfree">—</dd></div>
+                                    <div><dt>Stopping distance</dt><dd id="ap-dstop">—</dd></div>
+                                    <div><dt>Speed allowed</dt><dd id="ap-scale">—</dd></div>
+                                    <div class="ap-wide"><dt>Critical ring</dt><dd id="ap-ring">—</dd></div>
+                                    <div class="ap-wide"><dt>Warnings</dt><dd id="ap-warnings">none</dd></div>
+                                    <div class="ap-wide"><dt>Sensors</dt><dd id="ap-sensors">—</dd></div>
+                                    <div class="ap-wide"><dt>Interventions</dt><dd id="ap-counters">—</dd></div>
+                                </dl>
+                                <label class="ap-toggle"><input type="checkbox" id="ap-adas-toggle" checked> Speed limiting &amp; warnings</label>
+                                <label class="ap-toggle"><input type="checkbox" id="ap-aeb-toggle" checked> Automatic emergency braking</label>
+                                <details class="ap-calib">
+                                    <summary>Camera calibration (for correct distances)</summary>
+                                    <div class="ap-row">
+                                        <label class="ap-muted">Lens height <input type="number" id="ap-cam-height" step="0.01" min="0.02" max="3" value="0.12"> m</label>
+                                        <label class="ap-muted">Field of view <input type="number" id="ap-cam-hfov" step="1" min="20" max="170" value="62">°</label>
+                                        <label class="ap-muted">Tilt down <input type="number" id="ap-cam-pitch" step="1" min="-45" max="60" value="0">°</label>
+                                    </div>
+                                    <button type="button" id="ap-cam-save" class="hw-btn-secondary">Save calibration</button>
+                                </details>
+                            </section>
+                            <section class="ap-card" aria-labelledby="ap-nav-title">
+                                <h4 id="ap-nav-title">GPS mission</h4>
+                                <p class="ap-muted">Click the map to drop waypoints in order, then start. The rover drives there on its own and steers around obstacles; braking still overrides it.</p>
+                                <div id="ap-map" class="ap-map" aria-label="Mission map"></div>
+                                <div class="ap-row">
+                                    <span id="ap-wp-count" class="ap-muted">0 waypoints</span>
+                                    <button type="button" id="ap-wp-undo" class="hw-btn-secondary">Undo</button>
+                                    <button type="button" id="ap-wp-clear" class="hw-btn-secondary">Clear</button>
+                                    <label class="ap-muted">Arrive within <input type="number" id="ap-radius" value="2.5" min="1" max="20" step="0.5"> m</label>
+                                </div>
+                                <div class="ap-row">
+                                    <button type="button" id="ap-mission-start" class="hw-btn-primary">▶ Start mission</button>
+                                    <button type="button" id="ap-mission-stop" class="hw-btn-secondary">■ Stop</button>
+                                    <button type="button" id="ap-gps-btn" class="hw-btn-secondary">📍 Use this device's GPS</button>
+                                </div>
+                                <p id="ap-nav-status" class="ap-status">Mission: IDLE</p>
+                                <p id="ap-gps" class="ap-muted">GPS: no fix</p>
+                            </section>
+                            <section class="ap-card" aria-labelledby="ap-mem-title">
+                                <h4 id="ap-mem-title">Place memory</h4>
+                                <p class="ap-muted">Places are remembered when the rover leaves them and recalled (as extra caution only) when it returns. Save them to this device to free the rover, and restore them later.</p>
+                                <p id="ap-mem-summary" class="ap-status">—</p>
+                                <ul id="ap-mem-list" class="ap-mem-list"></ul>
+                                <div class="ap-row">
+                                    <label class="ap-toggle"><input type="checkbox" id="ap-mem-toggle" checked> Remember places</label>
+                                    <label class="hw-btn-secondary ap-file">Restore from device…<input type="file" id="ap-mem-import" accept=".npz"></label>
+                                    <button type="button" id="ap-mem-forget-all" class="hw-btn-secondary">Forget all</button>
+                                </div>
+                            </section>
+                        </div>
+                    </div>
+
             </div>
 
         </div>
@@ -1943,12 +1958,12 @@ void process_scan(const FoveatedPointBuffer& scan) {
         </div>
     </div>
 
-    <script src="bridge_api.js?v=2" defer></script>
+    <script src="bridge_api.js?v=3" defer></script>
     <script src="browser_detector.js?v=1" defer></script>
     <script src="three.min.js" defer></script>
     <script src="three_simulator.js?v=22" defer></script>
-    <script src="teleop_dashboard.js?v=25" defer></script>
-    <script src="hardware_connect.js?v=4" defer></script>
-    <script src="autonomy_panel.js?v=1" defer></script>
+    <script src="teleop_dashboard.js?v=26" defer></script>
+    <script src="hardware_connect.js?v=6" defer></script>
+    <script src="autonomy_panel.js?v=2" defer></script>
 </body>
 </html>

@@ -22,7 +22,8 @@
     const RING_NAMES = ['Ring 0 · near (brake zone)', 'Ring 1 · mid (speed-limit zone)', 'Ring 2 · far (warning / planning)'];
 
     function visible() {
-        return !document.hidden && $('hardware-view')?.classList.contains('active') && $('ap-panel');
+        const panel = $('ap-panel');
+        return !document.hidden && $('hardware-view')?.classList.contains('active') && panel && panel.offsetParent !== null;
     }
 
     function setText(id, txt) { const el = $(id); if (el && el.textContent !== txt) el.textContent = txt; }
@@ -312,6 +313,27 @@
         try { await B().post('/api/memory/config', { enabled: $('ap-mem-toggle').checked }, 'memory-config'); } catch (e) { /* offline */ }
     }
 
+    // ── camera calibration ────────────────────────────────────────────────
+    async function loadCamera() {
+        try {
+            const c = await B().json('/api/camera/config', {}, 'camera');
+            if ($('ap-cam-height')) $('ap-cam-height').value = c.height_m;
+            if ($('ap-cam-hfov')) $('ap-cam-hfov').value = c.hfov_deg;
+            if ($('ap-cam-pitch')) $('ap-cam-pitch').value = c.pitch_deg;
+        } catch (e) { /* bridge offline */ }
+    }
+    async function saveCamera() {
+        try {
+            await B().post('/api/camera/config', {
+                height_m: parseFloat($('ap-cam-height').value),
+                hfov_deg: parseFloat($('ap-cam-hfov').value),
+                pitch_deg: parseFloat($('ap-cam-pitch').value),
+            }, 'camera-save');
+            $('ap-cam-save').textContent = 'Saved ✓';
+            setTimeout(() => { $('ap-cam-save').textContent = 'Save calibration'; }, 1500);
+        } catch (e) { alert('Could not reach the bridge.'); }
+    }
+
     // ── wiring ────────────────────────────────────────────────────────────
     function start() {
         if (!$('ap-panel') || !window.BridgeAPI) return;
@@ -323,6 +345,8 @@
             saveAdasConfig();
         });
         $('ap-gps-btn')?.addEventListener('click', togglePhoneGps);
+        $('ap-cam-save')?.addEventListener('click', saveCamera);
+        document.querySelector('.ap-calib')?.addEventListener('toggle', (e) => { if (e.target.open) loadCamera(); });
         $('ap-wp-clear')?.addEventListener('click', clearWaypoints);
         $('ap-wp-undo')?.addEventListener('click', () => { state.waypoints.pop(); drawWaypoints(); });
         $('ap-mission-start')?.addEventListener('click', sendMission);

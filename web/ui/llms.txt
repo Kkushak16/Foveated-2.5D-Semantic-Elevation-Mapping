@@ -11,7 +11,7 @@
 - In-browser object detection: MediaPipe EfficientDet-Lite0 (COCO classes incl. car, truck, bus, person, bicycle) when no local YOLO server runs.
 
 ## Links
-- [Live dashboard](https://kkushak16.github.io/Foveated-2.5D-Semantic-Elevation-Mapping/): landing page, simulator HUD and the Connect Hardware wizard with ADAS, GPS missions and place memory.
+- [Live dashboard](https://foveated-lidar-perception.vercel.app/): landing page, simulator HUD and the Connect Hardware wizard with ADAS, GPS missions and place memory.
 - [Source code](https://github.com/Kkushak16/Foveated-2.5D-Semantic-Elevation-Mapping): Python bridge, autonomy package, C++/CUDA grid engine, Arduino firmware.
 - [Autonomy design notes](https://github.com/Kkushak16/Foveated-2.5D-Semantic-Elevation-Mapping/blob/main/07_autonomy_adas_gps_memory.md): how ADAS, GPS navigation and place memory map onto the three rings.
 - [Master context](https://github.com/Kkushak16/Foveated-2.5D-Semantic-Elevation-Mapping/blob/main/00_master_context.md): the original 3-ring grid specification.

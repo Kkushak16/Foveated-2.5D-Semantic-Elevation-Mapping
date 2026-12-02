@@ -13,7 +13,12 @@
 (function () {
     'use strict';
     const KEY = 'lidar.bridgeHost';
-    const onPublicHost = /\.github\.io$/i.test(location.hostname) || location.protocol === 'file:';
+    // A bridge can only serve this page from this machine or the local network
+    // (plain http, localhost, a private IP or a .local name). Public HTTPS hosts
+    // such as GitHub Pages or Vercel never have a same-origin /api.
+    const host = location.hostname;
+    const localHost = location.protocol === 'http:' || /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || /\.local$/i.test(host);
+    const onPublicHost = location.protocol === 'file:' || !localHost;
     const backoff = new Map(); // key -> { fails, next }
 
     const api = {
@@ -101,5 +106,6 @@
         (function wait() { (api.probed || Date.now() - t0 > 2000) ? resolve(api) : setTimeout(wait, 50); })();
     });
 
+    api.publicHost = onPublicHost;
     window.BridgeAPI = api;
 })();

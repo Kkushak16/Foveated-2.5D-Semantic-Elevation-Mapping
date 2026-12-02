@@ -181,5 +181,5 @@ class AutonomyHost:
                             "compass_deg": round((90.0 - math.degrees(yaw_enu)) % 360.0, 1)},
                 "nav": self.nav.describe(),
                 "memory": self.memory.state(),
-                "odometry": {"x": round(self.odom.x, 3), "y": round(self.odom.y, 3),
+                "odometry": {"source": self.odom.source, "x": round(self.odom.x, 3), "y": round(self.odom.y, 3),
                              "yaw_deg": round(math.degrees(self.odom.yaw), 1), "v": round(self.odom.v, 3)}}

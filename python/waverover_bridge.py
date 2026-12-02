@@ -107,10 +107,14 @@ KNOWN_MCU_VIDS = AUTO_RESET_VIDS | {0x2341, 0x2A03, 0x1B4F, 0x239A}
 #   unoq      — this repo's arduino/wave_rover_controller firmware: {"T":1,"L":-255..255,"R":..}
 #   waveshare — Waveshare WAVE ROVER factory ESP32 firmware: {"T":1,"L":-0.5..0.5,"R":..}, feedback {"T":130}
 #   generic   — custom boards per the setup wizard: {"cmd":"drive","left":-1..1,"right":-1..1}
+#   esp32fw   — this repo's firmware/esp32_rover (battery + Wi-Fi): serial = generic JSON,
+#               Wi-Fi = GET /drive?left=&right=, /stop, /status (identifies as "foveated-esp32-rover")
 BOARD_HINT_TO_DIALECT = {
     "arduino-uno-q": "unoq", "arduino-uno-r4": "unoq", "unoq": "unoq", "arduino": "unoq",
-    "esp32": "waveshare", "waveshare": "waveshare", "raspberry-pi": None, "custom": "generic", "generic": "generic",
+    "esp32": "esp32fw", "esp32fw": "esp32fw", "waveshare": "waveshare", "raspberry-pi": None,
+    "custom": "generic", "generic": "generic",
 }
+ESP32_FW_ID = "foveated-esp32-rover"
 
 try:
     from qwen_vl_navigator import Qwen3VLNavigator
@@ -345,14 +349,8 @@ class WaveRoverESP32:
                         self.wifi_rover_active = True
                         self.connected = True
                         self.port = f"WiFi ({self.rover_ip})"
-                        self.mcu_type = f"Wave Rover ESP32 (WiFi @ {self.rover_ip})"
-                        print(f"[WAVE_ROVER] Wave Rover reached via IP {self.rover_ip} (fast probe)!")
-                        try:
-                            data = json.loads(raw) if raw else {}
-                            if isinstance(data, dict) and "V" in data:
-                                self.voltage = round(float(data["V"]), 2)
-                        except Exception:
-                            pass
+                        self._classify_wifi(raw)
+                        print(f"[WAVE_ROVER] Rover reached via IP {self.rover_ip} (fast probe, {self.mcu_type})!")
                         self._set_matrix_ok_all_transports()
                         threading.Thread(target=self._run_tire_wiggle, daemon=True).start()
                         threading.Thread(target=self._poll_temperature, daemon=True).start()
@@ -450,7 +448,9 @@ class WaveRoverESP32:
                     self.dialect = dialect
                     self.port = p
                     self.connected = True
-                    if dialect == "waveshare":
+                    if dialect == "esp32fw":
+                        self.mcu_type = "ESP32 rover (firmware/esp32_rover, USB serial)"
+                    elif dialect == "waveshare":
                         self.mcu_type = "Wave Rover ESP32 (factory JSON firmware)"
                     elif dialect == "generic":
                         self.mcu_type = "Custom board (generic JSON)"
@@ -522,6 +522,8 @@ class WaveRoverESP32:
                 line = ser.readline().decode("utf-8", errors="ignore").strip()
                 if not line:
                     continue
+                if ESP32_FW_ID in line:
+                    return "esp32fw"
                 if "ARDUINO_WAVE_ROVER_READY" in line or ('"left"' in line and '"v"' in line):
                     return "unoq"
                 if '"T":1001' in line.replace(" ", ""):
@@ -532,17 +534,62 @@ class WaveRoverESP32:
         except Exception:
             return None
 
+    def _classify_wifi(self, raw):
+        """Decide the Wi-Fi dialect from the rover's /status or /deviceInfo reply."""
+        data = {}
+        try:
+            data = json.loads(raw) if raw else {}
+        except Exception:
+            data = {}
+        if isinstance(data, dict) and data.get("fw") == ESP32_FW_ID:
+            self.dialect = "esp32fw"
+            self.mcu_type = f"ESP32 rover (Wi-Fi @ {self.rover_ip}, fw {data.get('ver', '?')})"
+            self._ingest_status(data)
+        else:
+            self.dialect = "waveshare"
+            self.mcu_type = f"Wave Rover ESP32 (WiFi @ {self.rover_ip})"
+            if isinstance(data, dict):
+                for k in ("V", "v"):
+                    if k in data:
+                        try:
+                            self.voltage = round(float(data[k]), 2)
+                        except Exception:
+                            pass
+                        break
+
+    def _ingest_status(self, data):
+        """Battery, range sensor, encoders and RSSI from an esp32fw status JSON."""
+        if not isinstance(data, dict):
+            return
+        self.last_packet_time = time.time()
+        try:
+            if data.get("v") is not None:
+                self.voltage = round(float(data["v"]), 2)
+        except Exception:
+            pass
+        self.rssi = data.get("rssi")
+        self.low_batt = bool(data.get("low_batt", False))
+        self._on_extra_telemetry(data)
+        if self.autonomy is not None and "tpr" in data and "left" in data and "right" in data:
+            try:
+                self.autonomy.odom.apply_encoders(int(data["left"]), int(data["right"]),
+                                                  float(data["tpr"]), float(data.get("wheel_d_m", 0.065)))
+            except Exception:
+                pass
+
     def _encode_drive(self, norm_l, norm_r):
         """Normalized wheel commands (-1..1) -> JSON in the connected board's dialect."""
         if self.dialect == "waveshare":
             return {"T": 1, "L": round(norm_l * 0.5, 3), "R": round(norm_r * 0.5, 3)}
-        if self.dialect == "generic":
+        if self.dialect in ("generic", "esp32fw"):
             return {"cmd": "drive", "left": round(norm_l, 3), "right": round(norm_r, 3)}
         return {"T": 1, "L": int(round(norm_l * 255)), "R": int(round(norm_r * 255))}
 
     def _encode_stop(self):
         if self.dialect == "waveshare":
             return {"T": 1, "L": 0, "R": 0}
+        if self.dialect == "esp32fw":
+            return {"cmd": "stop"}
         if self.dialect == "generic":
             return {"cmd": "drive", "left": 0, "right": 0}
         return {"T": 0}
@@ -550,8 +597,8 @@ class WaveRoverESP32:
     def _keepalive_cmd(self):
         if self.dialect == "waveshare":
             return b'{"T":130}\n'
-        if self.dialect == "generic":
-            return None
+        if self.dialect in ("generic", "esp32fw"):
+            return None  # esp32fw streams status by itself; its deadman needs real drive commands
         return b'{"T":1001}\n'
 
     def _run_tire_wiggle(self):
@@ -591,9 +638,22 @@ class WaveRoverESP32:
         except Exception:
             pass
 
-        # 3) WiFi rover HTTP — try Waveshare-native endpoints in priority order
+        # 3) WiFi rover HTTP
         import urllib.request, urllib.parse
         ip = self.rover_ip or "192.168.4.1"
+        if self.wifi_rover_active and self.dialect == "esp32fw":
+            try:
+                urllib.request.urlopen(f"http://{ip}/drive?left=-0.55&right=0.55", timeout=0.6)
+                time.sleep(0.32)
+                urllib.request.urlopen(f"http://{ip}/drive?left=0.55&right=-0.55", timeout=0.6)
+                time.sleep(0.32)
+                urllib.request.urlopen(f"http://{ip}/stop", timeout=0.6)
+                print(f"[WAVE_ROVER] Wheel wiggle via ESP32 Wi-Fi {ip}: Left -> Right -> Stop (Confirmed).")
+                return
+            except Exception:
+                print("[WAVE_ROVER] Wheel wiggle over Wi-Fi failed (will retry on next drive).")
+                return
+        # Waveshare-native endpoints in priority order
         endpoints_left = [
             f"http://{ip}/js?json=" + urllib.parse.quote(json.dumps({"T": 1, "L": -140, "R": 140})),
             f"http://{ip}/js?json=" + urllib.parse.quote(json.dumps({"T": 1, "L": -0.6, "R": 0.6})),
@@ -655,16 +715,8 @@ class WaveRoverESP32:
                             self.wifi_rover_active = True
                             self.connected = True
                             self.port = f"WiFi ({self.rover_ip})"
-                            self.mcu_type = f"Wave Rover ESP32 (WiFi @ {self.rover_ip})"
-                            print(f"[WAVE_ROVER] Wave Rover chassis ESP32 reached on WiFi ({self.rover_ip}) via {url}!")
-                            try:
-                                data = json.loads(raw) if raw else {}
-                                if isinstance(data, dict) and "V" in data:
-                                    self.voltage = round(float(data["V"]), 2)
-                                elif isinstance(data, dict) and "v" in data:
-                                    self.voltage = round(float(data["v"]), 2)
-                            except Exception:
-                                pass
+                            self._classify_wifi(raw)
+                            print(f"[WAVE_ROVER] Rover reached on WiFi ({self.rover_ip}) via {url} ({self.mcu_type})!")
                             return True
                 except Exception:
                     continue
@@ -987,6 +1039,9 @@ class WaveRoverESP32:
             try:
                 import urllib.request, urllib.parse
                 ip = self.rover_ip or "192.168.4.1"
+                if self.dialect == "esp32fw":
+                    urllib.request.urlopen(f"http://{ip}/drive?left={norm_l}&right={norm_r}", timeout=0.4)
+                    return
                 # Waveshare factory firmware: speeds are -0.5..0.5 for {"T":1}.
                 candidates = [
                     f"http://{ip}/js?json=" + urllib.parse.quote(json.dumps({"T": 1, "L": round(norm_l * 0.5, 3), "R": round(norm_r * 0.5, 3)})),
@@ -1026,6 +1081,9 @@ class WaveRoverESP32:
             try:
                 import urllib.request, urllib.parse
                 ip = self.rover_ip or "192.168.4.1"
+                if self.dialect == "esp32fw":
+                    urllib.request.urlopen(f"http://{ip}/stop", timeout=0.4)
+                    return
                 candidates = [
                     f"http://{ip}/js?json=" + urllib.parse.quote(json.dumps({"T": 0})),
                     f"http://{ip}/cmd?T=0",
@@ -1130,7 +1188,22 @@ class WaveRoverESP32:
                 last_temp_check = now
                 self._poll_temperature()
 
-            if self.connected:
+            if self.connected and self.wifi_rover_active and self.dialect == "esp32fw" \
+                    and now - getattr(self, "_last_wifi_poll", 0) > 0.25:
+                self._last_wifi_poll = now
+                try:
+                    import urllib.request
+                    with urllib.request.urlopen(f"http://{self.rover_ip}/status", timeout=0.6) as resp:
+                        self._ingest_status(json.loads(resp.read().decode("utf-8", errors="ignore")))
+                    self._wifi_fail = 0
+                except Exception:
+                    self._wifi_fail = getattr(self, "_wifi_fail", 0) + 1
+                    if self._wifi_fail >= 8:  # ~2-4 s without an answer: rover off / out of range
+                        print("[WAVE_ROVER] ESP32 rover stopped answering on Wi-Fi; marking disconnected.")
+                        self._wifi_fail = 0
+                        self.disconnect()
+
+            if self.connected and str(self.port or "").startswith("Uno Q Daemon"):
                 if now - last_req > 1.2:
                     last_req = now
                     try:
@@ -1181,6 +1254,9 @@ class WaveRoverESP32:
                         line = self.ser.readline().decode("utf-8", errors="ignore").strip()
                         if line.startswith("{") and line.endswith("}"):
                             data = json.loads(line)
+                            if self.dialect == "esp32fw":
+                                self._ingest_status(data)
+                                continue
                             self._on_extra_telemetry(data)
                             with self.lock:
                                 self.last_packet_time = now
@@ -1350,13 +1426,31 @@ class LiveCameraStreamer:
             self.latest_frame_jpeg = None
             self._release_camera()
 
+    def set_source(self, source):
+        """Switch between a local camera index and a network stream URL
+        (e.g. the ESP32-CAM: http://foveated-cam.local:81/stream)."""
+        if isinstance(source, str) and source.strip().isdigit():
+            source = int(source.strip())
+        with self.lock:
+            if source == self.camera_index:
+                return
+            self.camera_index = source
+            self._release_camera()
+        print(f"[CAMERA] Source set to {source!r}")
+
     def _init_camera(self):
         try:
-            print(f"[CAMERA] Opening camera device {self.camera_index} on demand...")
-            self.cap = cv2.VideoCapture(self.camera_index)
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            self.cap.set(cv2.CAP_PROP_FPS, 30)
+            src = self.camera_index
+            print(f"[CAMERA] Opening camera source {src!r} on demand...")
+            if isinstance(src, str):
+                # Network MJPEG/RTSP stream (ESP32-CAM, phone IP-camera app, ...).
+                self.cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
+                self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # always the newest frame, no lag build-up
+            else:
+                self.cap = cv2.VideoCapture(src)
+                self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+                self.cap.set(cv2.CAP_PROP_FPS, 30)
             if not self.cap.isOpened():
                 print(f"[CAMERA] Notice: Device {self.camera_index} not available. Using synthetic vision stream.")
                 self.cap = None
@@ -1622,10 +1716,15 @@ class StreamHandler(BaseHTTPRequestHandler):
                              "board": getattr(rover_esp, 'dialect', None) if rover_esp and rover_esp.connected else None,
                              "features": ["adas", "nav", "gps", "memory", "map"] if autonomy else []})
             return True
-        if not path.startswith(('/api/adas', '/api/nav', '/api/map', '/api/memory')):
+        if not path.startswith(('/api/adas', '/api/nav', '/api/map', '/api/memory', '/api/camera')):
             return False
         if autonomy is None:
             self._send_json({"error": "autonomy layer unavailable (numpy missing?)"}, status_code=503)
+            return True
+        if path == '/api/camera/config':
+            cam = autonomy.camera
+            self._send_json({"height_m": cam.height_m, "hfov_deg": cam.hfov_deg, "pitch_deg": cam.pitch_deg,
+                             "mount_x_m": cam.mount_x_m, "source": cam_streamer.camera_index if cam_streamer else None})
             return True
         if path == '/api/adas/state':
             st = autonomy.state()
@@ -1655,7 +1754,7 @@ class StreamHandler(BaseHTTPRequestHandler):
 
     def _autonomy_post(self, parsed):
         path = parsed.path
-        if not path.startswith(('/api/adas', '/api/nav', '/api/map', '/api/memory')):
+        if not path.startswith(('/api/adas', '/api/nav', '/api/map', '/api/memory', '/api/camera')):
             return False
         if autonomy is None:
             self._send_json({"error": "autonomy layer unavailable"}, status_code=503)
@@ -1702,6 +1801,21 @@ class StreamHandler(BaseHTTPRequestHandler):
             elif path == '/api/nav/compass':
                 autonomy.push_compass(float(body['compass']))
                 self._send_json({"status": "ok", "heading": autonomy.heading.as_dict()})
+            elif path == '/api/camera/config':
+                cam = autonomy.camera
+                for key, attr, lo, hi in (('height_m', 'height_m', 0.02, 3.0), ('hfov_deg', 'hfov_deg', 20.0, 170.0),
+                                          ('pitch_deg', 'pitch_deg', -45.0, 60.0), ('mount_x_m', 'mount_x_m', -1.0, 2.0)):
+                    if body.get(key) is not None:
+                        setattr(cam, attr, max(lo, min(hi, float(body[key]))))
+                src = body.get('source')
+                if src not in (None, '') and cam_streamer:
+                    src = str(src).strip()
+                    if not (src.isdigit() or src.lower().startswith(("http://", "https://", "rtsp://"))):
+                        raise ValueError("source must be a camera index or an http(s)/rtsp URL")
+                    cam_streamer.set_source(src)
+                self._send_json({"status": "ok", "camera": {"height_m": cam.height_m, "hfov_deg": cam.hfov_deg,
+                                 "pitch_deg": cam.pitch_deg, "mount_x_m": cam.mount_x_m,
+                                 "source": cam_streamer.camera_index if cam_streamer else None}})
             elif path == '/api/memory/forget':
                 n = autonomy.memory.forget(body.get('key') or None)
                 self._send_json({"status": "ok", "deleted": n})
@@ -1842,6 +1956,9 @@ class StreamHandler(BaseHTTPRequestHandler):
                         "yaw_deg": round(math.degrees(rover_esp.ego_yaw), 1)
                     }),
                     "dialect": getattr(rover_esp, "dialect", None),
+                    "rssi": getattr(rover_esp, "rssi", None),
+                    "low_battery": getattr(rover_esp, "low_batt", False),
+                    "odometry_source": (autonomy.odom.source if autonomy else None),
                     "adas": (autonomy.guardian.snapshot() if autonomy else None),
                     "pose_x": round(rover_esp.ego_x, 3),
                     "pose_y": round(rover_esp.ego_y, 3),
@@ -1925,6 +2042,9 @@ class StreamHandler(BaseHTTPRequestHandler):
                         board = str(body_data.get("board") or "").strip().lower()
                         if board in BOARD_HINT_TO_DIALECT:
                             rover_esp.board_hint = board
+                        cam_url = str(body_data.get("camera_url") or "").strip()
+                        if cam_url and cam_streamer and cam_url.lower().startswith(("http://", "https://", "rtsp://")):
+                            cam_streamer.set_source(cam_url)
                         port = str(body_data.get("port") or "").strip()
                         # Only accept a real device name typed by the user, not the UI's "Auto-Detect" label.
                         if port and " " not in port and len(port) < 64 and (
@@ -2066,6 +2186,10 @@ def main():
     parser.add_argument("--port", type=str, default=None, help="Serial port (e.g. COM3, COM4, /dev/ttyUSB0, /dev/ttyS0)")
     parser.add_argument("--baud", type=int, default=115200, help="Baud rate (default: 115200)")
     parser.add_argument("--camera", type=int, default=0, help="Camera device index (default: 0)")
+    parser.add_argument("--camera-url", type=str, default=None,
+                        help="Network camera stream instead of a local camera, e.g. http://foveated-cam.local:81/stream")
+    parser.add_argument("--rover-ip", type=str, default=None,
+                        help="Wi-Fi rover address (IP or mDNS name, e.g. foveated-rover.local); default 192.168.4.1")
     parser.add_argument("--web-port", type=int, default=8081, help="HTTP MJPEG & REST port (default: 8081)")
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Bind address (default 0.0.0.0 = reachable on the LAN)")
     parser.add_argument("--board", type=str, default=None, choices=sorted(BOARD_HINT_TO_DIALECT),
@@ -2096,6 +2220,8 @@ def main():
 
     # Initialize Hardware Subsystems
     WaveRoverESP32._initial_board_hint = args.board
+    if args.rover_ip:
+        os.environ["ROVER_IP"] = args.rover_ip
     rover_esp = WaveRoverESP32(port=args.port, baudrate=args.baud)
     grid_engine = FoveatedGridEngine()
     
@@ -2106,7 +2232,7 @@ def main():
     else:
         qwen_navigator = None
 
-    cam_streamer = LiveCameraStreamer(camera_index=args.camera, width=640, height=480, qwen_nav=qwen_navigator)
+    cam_streamer = LiveCameraStreamer(camera_index=args.camera_url or args.camera, width=640, height=480, qwen_nav=qwen_navigator)
 
     # Ring-based ADAS / navigation / place memory (every drive command goes through it)
     if AutonomyHost is not None and np is not None:

@@ -188,11 +188,40 @@ class Odometry:
         with self.lock:
             self._cmd = (left, right)
 
+    def apply_encoders(self, left_ticks: int, right_ticks: int, ticks_per_rev: float,
+                       wheel_diameter_m: float, now: Optional[float] = None) -> None:
+        """Wheel-encoder odometry. While encoder data keeps arriving it replaces the
+        command-based estimate (which drifts whenever wheels slip or stall)."""
+        now = now or time.time()
+        with self.lock:
+            prev = getattr(self, "_enc_prev", None)
+            self._enc_prev = (int(left_ticks), int(right_ticks), now)
+            if prev is None or ticks_per_rev <= 0:
+                return
+            m_per_tick = math.pi * wheel_diameter_m / ticks_per_rev
+            dl = (int(left_ticks) - prev[0]) * m_per_tick
+            dr = (int(right_ticks) - prev[1]) * m_per_tick
+            if abs(dl) > 2.0 or abs(dr) > 2.0:  # counter reset / reboot
+                return
+            dt = max(1e-3, now - prev[2])
+            dc, dth = (dl + dr) / 2.0, (dr - dl) / self.track
+            self.yaw = wrap_pi(self.yaw + dth)
+            self.x += dc * math.cos(self.yaw)
+            self.y += dc * math.sin(self.yaw)
+            self.v, self.w = dc / dt, dth / dt
+            self._enc_at = now
+
+    @property
+    def source(self) -> str:
+        return "encoders" if time.time() - getattr(self, "_enc_at", 0.0) < 0.6 else "commands"
+
     def step(self, now: Optional[float] = None) -> Tuple[float, float, float]:
         now = now or time.time()
         with self.lock:
             dt = min(0.5, max(0.0, now - self._t))
             self._t = now
+            if now - getattr(self, "_enc_at", 0.0) < 0.6:
+                return self.x, self.y, self.yaw  # encoders are integrating
             l, r = self._cmd
             self.v = (l + r) / 2.0 * self.max_speed
             self.w = (r - l) * self.max_speed / self.track
