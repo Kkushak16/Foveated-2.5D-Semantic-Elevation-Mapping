@@ -19,6 +19,7 @@
 #include "esp_camera.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
+#include "esp_log.h"
 #include "config.h"
 
 #define FW_NAME    "foveated-esp32-cam"
@@ -61,6 +62,11 @@ static const char *STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u
 
 // ----------------------------------------------------------------- camera ----
 static bool cameraInit() {
+  // The camera driver logs "cam_hal: FB-OVF" for every dropped frame. At 115200 baud
+  // that flood (thousands of lines a second) starves the CPU and Wi-Fi, which shows up
+  // as a frozen, black or half-grey stream. Keep only real errors from the driver.
+  esp_log_level_set("cam_hal", ESP_LOG_ERROR);
+  esp_log_level_set("camera", ESP_LOG_WARN);
   camera_config_t c = {};
   c.ledc_channel = LEDC_CHANNEL_0;
   c.ledc_timer = LEDC_TIMER_0;
@@ -81,7 +87,7 @@ static bool cameraInit() {
     c.jpeg_quality = CAM_JPEG_QUALITY;
     c.fb_count = CAM_FB_COUNT;
     c.fb_location = CAMERA_FB_IN_PSRAM;
-    c.grab_mode = CAMERA_GRAB_LATEST;      // always send the newest frame (low latency)
+    c.grab_mode = CAM_GRAB_LATEST ? CAMERA_GRAB_LATEST : CAMERA_GRAB_WHEN_EMPTY;
   } else {
     c.frame_size = CAM_FRAMESIZE_NOPSRAM;
     c.jpeg_quality = CAM_JPEG_QUALITY_NOPSRAM;
@@ -339,6 +345,7 @@ static void wifiInit() {
     Serial.printf("[cam] AP \"%s\" (pass \"%s\")\n", AP_SSID, AP_PASSWORD);
   }
   WiFi.setSleep(false);                        // big latency win for streaming
+  applyTxPower();
   if (MDNS.begin(HOSTNAME)) {
     MDNS.addService("http", "tcp", HTTP_PORT);
     MDNS.addServiceTxt("http", "tcp", "fw", FW_NAME);
@@ -371,6 +378,24 @@ static void printStatus() {
                 ip.c_str(), apMode ? "ap" : "sta", frameSizeName(), ip.c_str(), STREAM_PORT);
 }
 
+// Wi-Fi transmit power in quarter-dBm (e.g. 34 = 8.5 dBm, 78 = 19.5 dBm). 0 = core default.
+// Full power makes the ESP32-CAM's supply sag on weak USB adapters, which shows up as
+// a stream that crawls (a few KB/s) even with a strong signal. Lower power often fixes it.
+static int txPowerQdbm() {
+  prefs.begin("cam", true);
+  int q = prefs.getInt("txp", CAM_WIFI_TX_QDBM);
+  prefs.end();
+  return q;
+}
+
+static void applyTxPower() {
+  int q = txPowerQdbm();
+  if (q > 0) {
+    WiFi.setTxPower((wifi_power_t)q);
+    Serial.printf("[cam] Wi-Fi TX power %.1f dBm\n", q / 4.0f);
+  }
+}
+
 static void handleSerialLine(const char *line) {
   char cmd[16];
   if (!jsonStr(line, "cmd", cmd, sizeof cmd)) return;
@@ -394,6 +419,17 @@ static void handleSerialLine(const char *line) {
     restartAtMs = millis() + 300;
   } else if (!strcmp(cmd, "reboot")) {
     restartAtMs = millis() + 100;
+  } else if (!strcmp(cmd, "txpower")) {
+    // {"cmd":"txpower","qdbm":34}  -> applied now and remembered across reboots
+    const char *k = strstr(line, "\"qdbm\"");
+    const char *c = k ? strchr(k, ':') : nullptr;
+    int q = c ? atoi(c + 1) : -1;
+    if (q < 0 || q > 84) { Serial.println("{\"ok\":false,\"error\":\"qdbm 0..84 (quarter dBm)\"}"); return; }
+    prefs.begin("cam", false);
+    prefs.putInt("txp", q);
+    prefs.end();
+    applyTxPower();
+    Serial.printf("{\"ok\":true,\"txp_qdbm\":%d}\n", q);
   }
 }
 

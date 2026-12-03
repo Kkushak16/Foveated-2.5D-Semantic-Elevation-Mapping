@@ -1385,6 +1385,95 @@ class FoveatedGridEngine:
 # =============================================================================
 # 3. LIVE CAMERA STREAMER (MJPEG SERVER FOR DASHBOARD)
 # =============================================================================
+class MjpegReader:
+    """Reads an MJPEG-over-HTTP stream (ESP32-CAM :81/stream, IP-camera apps) in its
+    own thread and always keeps the NEWEST complete JPEG.
+
+    Replaces OpenCV/FFmpeg for http sources: on a weak Wi-Fi link FFmpeg blocks for
+    seconds and can throw C++ exceptions that kill the capture thread (blank video).
+    Here a stalled or dropped stream just reconnects; readers never block for long.
+    Same small interface as cv2.VideoCapture: isOpened(), read(), release().
+    """
+
+    def __init__(self, url, timeout=6.0):
+        self.url = url
+        self.timeout = timeout
+        self.running = True
+        self.latest = None
+        self.seq = 0
+        self._read_seq = 0
+        self.error = None
+        self.connected = False
+        self._resp = None
+        self._cond = threading.Condition()
+        threading.Thread(target=self._run, daemon=True, name="mjpeg-reader").start()
+
+    def _run(self):
+        import urllib.request
+        backoff = 0.5
+        while self.running:
+            try:
+                req = urllib.request.Request(self.url, headers={"User-Agent": "waverover-bridge"})
+                self._resp = urllib.request.urlopen(req, timeout=self.timeout)
+                self.connected, self.error, backoff = True, None, 0.5
+                buf = b""
+                while self.running:
+                    chunk = self._resp.read(16384)
+                    if not chunk:
+                        raise ConnectionError("stream ended")
+                    buf += chunk
+                    end = buf.rfind(b"\xff\xd9")
+                    if end < 0:
+                        if len(buf) > 2_000_000:
+                            buf = b""
+                        continue
+                    start = buf.rfind(b"\xff\xd8", 0, end)
+                    if start >= 0:
+                        with self._cond:
+                            self.latest = buf[start:end + 2]
+                            self.seq += 1
+                            self._cond.notify_all()
+                    buf = buf[end + 2:]
+            except Exception as exc:
+                self.connected = False
+                if self.running:
+                    if str(exc) != self.error:
+                        print(f"[CAMERA] stream {self.url}: {exc} - reconnecting")
+                    self.error = str(exc)
+                    time.sleep(backoff)
+                    backoff = min(5.0, backoff * 2)
+            finally:
+                try:
+                    if self._resp:
+                        self._resp.close()
+                except Exception:
+                    pass
+
+    def isOpened(self):
+        return self.running
+
+    def read(self, wait_s=0.5):
+        with self._cond:
+            if self.seq == self._read_seq:
+                self._cond.wait(wait_s)
+            if self.seq == self._read_seq or self.latest is None:
+                return False, None
+            data, self._read_seq = self.latest, self.seq
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if (cv2 is not None and np is not None) else None
+        return (img is not None), img
+
+    def set(self, *args):
+        return False
+
+    def release(self):
+        self.running = False
+        try:
+            if self._resp:
+                self._resp.close()
+        except Exception:
+            pass
+
+
 class LiveCameraStreamer:
     """Captures live feed from camera/webcam on-demand, runs Qwen3-VL vision analysis,
     draws futuristic HUD overlay, and serves via MJPEG.
@@ -1469,8 +1558,13 @@ class LiveCameraStreamer:
             src = self.camera_index
             print(f"[CAMERA] Opening camera source {src!r} on demand...")
             self._last_open_try = time.time()
+            if isinstance(src, str) and src.lower().startswith(("http://", "https://")):
+                # MJPEG over HTTP (ESP32-CAM): our own non-blocking reader.
+                self.cap = MjpegReader(src)
+                print(f"[CAMERA] Network camera {src} - reading MJPEG stream.")
+                return
             if isinstance(src, str):
-                # Network MJPEG/RTSP stream (ESP32-CAM, phone IP-camera app, ...).
+                # Other network streams (RTSP, ...) through OpenCV/FFmpeg.
                 # Short open/read timeouts so an unreachable camera can't hang the bridge.
                 params = []
                 for name, val in (("CAP_PROP_OPEN_TIMEOUT_MSEC", 4000), ("CAP_PROP_READ_TIMEOUT_MSEC", 3000)):
@@ -1503,6 +1597,20 @@ class LiveCameraStreamer:
 
     def start_capture_loop(self):
         while self.running:
+            try:
+                self._capture_once()
+            except Exception as exc:
+                # Never let one bad frame / driver error kill the video thread.
+                print(f"[CAMERA] capture error: {exc} - reopening camera")
+                try:
+                    with self.lock:
+                        self._release_camera()
+                except Exception:
+                    self.cap = None
+                time.sleep(1.0)
+
+    def _capture_once(self):
+        if True:
             # Standby (camera released) only when nobody watches AND nothing needs perception.
             needed = False
             try:
@@ -1513,7 +1621,7 @@ class LiveCameraStreamer:
                 if self.cap:
                     self._release_camera()
                 time.sleep(0.25)
-                continue
+                return
             if self.cap is None and cv2 and time.time() - getattr(self, "_last_open_try", 0) > 2.0:
                 # (Re)open: first viewer / perception demand, or a network camera that dropped.
                 with self.lock:
@@ -1530,13 +1638,18 @@ class LiveCameraStreamer:
                     self.frame_shape = raw_frame.shape[:2]
                 else:
                     self.read_fail = getattr(self, "read_fail", 0) + 1
-                    if self.read_fail >= 15 and isinstance(self.camera_index, str):
+                    if self.read_fail >= 15 and isinstance(self.camera_index, str) \
+                            and not isinstance(self.cap, MjpegReader):
                         print("[CAMERA] Network stream stalled; reconnecting...")
                         with self.lock:
                             self._release_camera()
                         self.read_fail = 0
 
+            got_real = frame is not None
             if frame is None:
+                if isinstance(self.cap, MjpegReader) and self.latest_frame_jpeg is not None \
+                        and time.time() - getattr(self, "last_frame_at", 0) < 2.0:
+                    return  # between frames of a live network stream: keep showing the last one
                 # Generate high-contrast synthetic test card if physical camera is offline
                 frame = np.zeros((self.height, self.width, 3), dtype=np.uint8) if np else None
                 if frame is not None and cv2:
@@ -1546,7 +1659,7 @@ class LiveCameraStreamer:
                     cv2.putText(frame, time.strftime("%H:%M:%S UTC"), (40, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (148, 163, 184), 1)
 
             # Process with Qwen3-VL Vision Navigator
-            real_frame = self.cap is not None and frame is not None
+            real_frame = got_real
             if frame is not None and self.qwen_nav and real_frame:
                 state = self.qwen_nav.analyze_frame(frame)
                 if self.on_frame:
@@ -2314,6 +2427,17 @@ def main():
     global autonomy, SERVE_UI
     SERVE_UI = not args.no_ui
 
+    # Only ONE bridge may run: on Windows a second copy can bind the same port, and two
+    # bridges then fight over the rover and the ESP32-CAM's single video slot (blank video).
+    probe_host = "127.0.0.1" if args.host in ("0.0.0.0", "") else args.host
+    try:
+        with socket.create_connection((probe_host, args.web_port), timeout=0.5):
+            print(f"[BRIDGE] A bridge is already running on port {args.web_port}.")
+            print(f"[BRIDGE] Use it at http://localhost:{args.web_port}/  - or stop it first (close its terminal / Ctrl+C).")
+            sys.exit(1)
+    except OSError:
+        pass
+
     print("=================================================================")
     print("  🚀 Starting Waveshare WAVE ROVER + Qwen3-VL Vision Navigator")
     print("  - Microcontroller : Arduino Uno Q / ESP32 (Motors, Encoders, Battery)")
@@ -2379,6 +2503,7 @@ def main():
 
     # Start Video & REST Server (Multithreaded to handle MJPEG streaming + concurrent API calls)
     port = args.web_port
+    ThreadingHTTPServer.allow_reuse_address = (sys.platform != "win32")  # exclusive port on Windows
     server = ThreadingHTTPServer((args.host, port), StreamHandler)
     scheme = "http"
     if args.cert and args.key:
