@@ -1164,6 +1164,21 @@ void process_scan(const FoveatedPointBuffer& scan) {
                         </div>
                     </div>
 
+                    <!-- ESP32-CAM (firmware/esp32_cam_stream) -->
+                    <div class="hw-card" onclick="hwSelectDevice('esp32-cam')" id="hw-card-esp32-cam">
+                        <div class="hw-card-icon">📷</div>
+                        <div class="hw-card-title">ESP32-CAM (camera only)</div>
+                        <div class="hw-card-desc">An AI-Thinker ESP32-CAM running <code>firmware/esp32_cam_stream</code>. Streams live video over Wi-Fi to the laptop for detection and distance estimation — no rover needed.</div>
+                        <div class="hw-card-actions">
+                            <button class="hw-card-btn-instruct" onclick="event.stopPropagation(); hwSelectDevice('esp32-cam');">
+                                📖 Instructions
+                            </button>
+                            <button class="hw-card-btn-connect" onclick="event.stopPropagation(); hwAutoConnectDevice('esp32-cam');">
+                                ⚡ Connect Camera
+                            </button>
+                        </div>
+                    </div>
+
                     <!-- Custom / Other -->
                     <div class="hw-card" onclick="hwSelectDevice('custom')" id="hw-card-custom">
                         <div class="hw-card-icon">⚙️</div>
@@ -1561,6 +1576,12 @@ void process_scan(const FoveatedPointBuffer& scan) {
                                         <label class="ap-muted">Tilt down <input type="number" id="ap-cam-pitch" step="1" min="-45" max="60" value="0">°</label>
                                     </div>
                                     <button type="button" id="ap-cam-save" class="hw-btn-secondary">Save calibration</button>
+                                    <p class="ap-muted">Or calibrate automatically: stand a person (or place a chair) in view, fully visible from head/top to feet/floor, measure the distance from the camera, then:</p>
+                                    <div class="ap-row">
+                                        <label class="ap-muted">Distance <input type="number" id="ap-calib-dist" step="0.1" min="0.3" max="30" value="2.0"> m</label>
+                                        <button type="button" id="ap-calib-run" class="hw-btn-primary">📐 Calibrate from object</button>
+                                    </div>
+                                    <p id="ap-calib-result" class="ap-status"></p>
                                 </details>
                             </section>
                             <section class="ap-card" aria-labelledby="ap-nav-title">
@@ -1695,7 +1716,7 @@ void process_scan(const FoveatedPointBuffer& scan) {
                     <label for="select-cam-source" class="metric-label">Camera Sensor Input</label>
                     <select id="select-cam-source" class="custom-select" onchange="switchCameraSource(this.value)">
                         <option value="simulator" selected>🎮 3D Virtual City Simulator</option>
-                        <option value="rover">🛰️ Live Rover Camera Stream</option>
+                        <option value="rover">📷 ESP32-CAM / Rover Camera (via bridge)</option>
                         <option value="synthetic">🤖 2D Synthetic Benchmark</option>
                         <option value="webcam">📹 Live Physical Webcam Feed</option>
                     </select>
@@ -1962,8 +1983,8 @@ void process_scan(const FoveatedPointBuffer& scan) {
     <script src="browser_detector.js?v=1" defer></script>
     <script src="three.min.js" defer></script>
     <script src="three_simulator.js?v=22" defer></script>
-    <script src="teleop_dashboard.js?v=26" defer></script>
-    <script src="hardware_connect.js?v=6" defer></script>
-    <script src="autonomy_panel.js?v=2" defer></script>
+    <script src="teleop_dashboard.js?v=27" defer></script>
+    <script src="hardware_connect.js?v=7" defer></script>
+    <script src="autonomy_panel.js?v=3" defer></script>
 </body>
 </html>

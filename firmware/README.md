@@ -313,3 +313,47 @@ All of these settings are in `esp32_rover/config.h`.
 | `low_batt` is true on a full pack | Wrong divider ratio or `BATT_CAL`. Check `v` against a multimeter. |
 | Rover stops every ~0.6 s | This is the deadman working: the sender must repeat `/drive` at least every 600 ms (the web page and bridge send about every 150 ms). |
 | ESP32-CAM upload fails | IO0 must be on GND during reset. Use a 5 V FTDI, and connect TX to U0R and RX to U0T. |
+
+---
+
+## Camera-only setup (ESP32-CAM, no rover)
+
+1. **Flash** `esp32_cam_stream` (board *AI Thinker ESP32-CAM*, partition *Huge APP*). With an ESP32-CAM-MB or an FTDI adapter wired for auto-reset, the upload starts by itself. Otherwise hold IO0 to GND while resetting. If uploads fail with "Invalid SLIP" or "serial data stream stopped", lower the upload speed to 115200.
+2. **Put it on your Wi-Fi** over USB. The password is typed by you (hidden) and stored only on the board:
+   ```bash
+   python firmware/set_wifi.py COM8          # prints the camera's IP and stream URL
+   python firmware/set_wifi.py COM8 --clear  # forget Wi-Fi -> own hotspot again
+   ```
+   - The ESP32 needs **2.4 GHz**.
+   - On a phone hotspot, use WPA2 or WPA2/WPA3 if WPA3-only fails.
+   - Close the Arduino Serial Monitor first.
+3. **Start the bridge** in camera-only mode. It won't look for a rover, and leaves the camera's USB port alone:
+   ```bash
+   python python/waverover_bridge.py --board esp32-cam --camera-url http://<camera-ip>:81/stream
+   ```
+4. **Connect from the website.** Open `http://localhost:8081/` (or the Vercel site), go to Connect Hardware → **ESP32-CAM (camera only)**, and paste the stream address → **Connect Camera**.
+   - Video, detection and object distances run without a rover; drive controls stay locked.
+   - In the Teleop HUD, choose *Camera Sensor Input → ESP32-CAM / Rover Camera*.
+5. **Calibrate distances.** In GPS & ADAS → Collision safety → *Camera calibration*:
+   1. Stand a person fully in view at a measured distance (for example 2 m).
+   2. Enter it and press **📐 Calibrate from object**.
+   3. The bridge solves the lens field of view (from the person's apparent height) and the lens height (from where the feet touch the floor).
+
+## ESP32-C3 boards
+
+`esp32_rover` also builds for the ESP32-C3 (`--fqbn esp32:esp32:esp32c3`). The pin map in `config.h` switches automatically, because the C3 only has GPIO 0–21:
+
+| Function | C3 pin |
+|---|---|
+| Left IN1 / IN2 / PWM | 6 / 7 / 5 |
+| Right IN1 / IN2 / PWM | 10 / 4 / 3 |
+| TB6612 STBY | tie to 3.3 V |
+| HC-SR04 TRIG / ECHO | 8 / 1 (ECHO via 1k/2k divider) |
+| Battery sense | GPIO0 (100k / 33k divider) |
+| Encoders | not available (no free pins) |
+
+The C3 has no camera interface. For video, use an ESP32-CAM next to it.
+
+**Backups:** before flashing a board that already had a program, back it up:
+`esptool --port COMx --baud 115200 read-flash 0 ALL backup.bin`.
+`firmware/backups/` is git-ignored, because backups can contain Wi-Fi passwords.

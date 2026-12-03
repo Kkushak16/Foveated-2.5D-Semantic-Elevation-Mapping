@@ -86,6 +86,18 @@
             tempType: 'Battery voltage',
             tempNote: 'Reported by the firmware from the battery divider on GPIO 36'
         },
+        'esp32-cam': {
+            title: '📷 ESP32-CAM (camera only, no rover) — Setup Guide',
+            steps: [
+                'Flash <code>firmware/esp32_cam_stream</code> (Arduino IDE: board “AI Thinker ESP32-CAM”, partition “Huge APP”). With an ESP32-CAM-MB / FTDI adapter the upload starts automatically; otherwise hold IO0 to GND while it resets.',
+                'Put the camera on your Wi-Fi (2.4 GHz) over USB: <code>python firmware/set_wifi.py COM8</code> — it asks for the password (hidden) and prints the camera’s IP. Without Wi-Fi details the camera makes its own hotspot <code>Foveated-Rover-Cam</code> (password <code>rover1234</code>, stream <code>http://192.168.4.1:81/stream</code>).',
+                'Close the Arduino Serial Monitor, then start the bridge on this laptop: <code>python python/waverover_bridge.py --board esp32-cam --camera-url http://&lt;camera-ip&gt;:81/stream</code>.',
+                'Open <code>http://localhost:8081/</code> (or this site), put the same stream address in <b>Camera Stream</b> below and click <b>Connect</b>. The video, object detection and distance ring work without a rover; drive controls stay locked.',
+                'In the Full Teleop HUD choose <b>Camera Sensor Input → ESP32-CAM / Rover Camera</b> to run the HUD on the ESP32-CAM picture.'
+            ],
+            tempType: 'Camera status',
+            tempNote: 'Live / waiting is shown next to the video'
+        },
         'custom': {
             title: '⚙️ Custom Board — Setup Guide',
             steps: [
@@ -245,6 +257,7 @@
                 'arduino-uno-r4': 'Arduino Uno R3 / R4',
                 'raspberry-pi': 'Raspberry Pi 4 / 5',
                 'esp32': 'ESP32 (Wi-Fi, battery)',
+                'esp32-cam': 'ESP32-CAM (camera only)',
                 'custom': 'Custom MCU / Robot'
             };
             lbl.textContent = names[deviceId] || deviceId;
@@ -292,6 +305,11 @@
         } else if (deviceId === 'raspberry-pi') {
             if (portInput) portInput.value = 'Network /dev/serial0';
             if (titleEl) titleEl.textContent = 'Raspberry Pi 4/5 — Connecting via WiFi Bridge';
+        } else if (deviceId === 'esp32-cam') {
+            if (portInput) portInput.value = 'Auto-Detect';
+            if (titleEl) titleEl.textContent = 'ESP32-CAM — Camera Only';
+            const camInput = document.getElementById('hw-camera-url');
+            if (camInput && !camInput.value) camInput.value = 'http://foveated-cam.local:81/stream';
         } else if (deviceId === 'esp32') {
             if (portInput) portInput.value = 'Auto-Detect (Micro-USB)';
             if (titleEl) titleEl.textContent = 'ESP32 Wave Rover — Connecting via Serial';
@@ -389,6 +407,20 @@
             }
             if (!data) throw new Error('Bridge not detected');
 
+            if (!data.connected && (cameraUrl || hwSelectedDevice === 'esp32-cam')) {
+                // Camera-only setup (ESP32-CAM, no rover): show the live video and
+                // perception, keep the drive controls locked.
+                hwIsConnected = false;
+                hwCameraOnly = true;
+                hwUpdateTeleopLock(false);
+                hwSetStatus('connected', `📷 Camera connected — <strong>no rover</strong>. Live video and object distances from <code>${cameraUrl || 'the bridge camera'}</code>; drive controls stay locked.`);
+                const dash = document.getElementById('hw-live-dashboard');
+                if (dash) dash.style.display = 'block';
+                hwStartCameraFeed(true);
+                if (btn) { btn.disabled = false; btn.textContent = '✓ Camera Connected'; btn.style.background = 'linear-gradient(180deg, #10b981 0%, #059669 100%)'; }
+                if (btnDis) btnDis.style.display = 'inline-block';
+                return;
+            }
             if (!data.connected) {
                 hwIsConnected = false;
                 hwUpdateTeleopLock(false);
@@ -483,6 +515,7 @@
 
     // ─── Manual Disconnect Handler ─────────────────────────────
     async function hwDisconnect() {
+        hwCameraOnly = false;
         if (hwPollInterval) {
             clearInterval(hwPollInterval);
             hwPollInterval = null;
@@ -830,8 +863,9 @@
         } catch (_) {}
     }
 
-    function hwStartCameraFeed() {
-        if (!hwIsConnected) return;
+    let hwCameraOnly = false;
+    function hwStartCameraFeed(force) {
+        if (!hwIsConnected && !force && !hwCameraOnly) return;
         const host = (document.getElementById('hw-bridge-host')?.value || hwBridgeHost || window.location.origin).replace(/\/+$/, '');
         const feedUrl = host + '/api/rover/camera?t=' + Date.now();
         const imgs = ['hw-camera-feed', 'hw-camera-feed-split'];
@@ -842,9 +876,9 @@
                 img.onerror = function () {
                     // Only retry if still actively connected AND inside hardware view
                     const hwView = document.getElementById('hardware-view');
-                    if (hwIsConnected && hwView && hwView.classList.contains('active')) {
+                    if ((hwIsConnected || hwCameraOnly) && hwView && hwView.classList.contains('active')) {
                         setTimeout(() => {
-                            if (hwIsConnected && hwView && hwView.classList.contains('active')) {
+                            if ((hwIsConnected || hwCameraOnly) && hwView && hwView.classList.contains('active')) {
                                 img.src = host + '/api/rover/camera?t=' + Date.now();
                             }
                         }, 2500);

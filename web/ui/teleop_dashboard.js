@@ -933,7 +933,10 @@ class UnifiedTeleopEngine {
             this.roverCamImg = new Image();
             this.roverCamImg.crossOrigin = 'anonymous';
         }
-        this.roverCamImg.src = '/api/rover/camera?t=' + Date.now();
+        // Through BridgeAPI so it also works when this page is hosted on Vercel /
+        // GitHub Pages (browsers allow an HTTPS page to load http://localhost).
+        const base = window.BridgeAPI ? window.BridgeAPI.base() : '';
+        this.roverCamImg.src = base + '/api/rover/camera?t=' + Date.now();
     }
 
     setCameraSource(source) {
@@ -946,7 +949,7 @@ class UnifiedTeleopEngine {
         }
         if (source === 'rover') {
             if (statusEl) {
-                statusEl.innerText = '● Rover Stream (/api/rover/camera)';
+                statusEl.innerText = '● ESP32-CAM / rover camera via bridge';
                 statusEl.style.color = '#38bdf8';
             }
             this.attachRoverCameraStream();

@@ -44,6 +44,7 @@ class DialectTests(unittest.TestCase):
             "unoq": ['{"status":"ARDUINO_WAVE_ROVER_READY","baud":115200}'],
             "waveshare": ["boot noise", '{"T":1001,"L":0,"R":0,"v":11.9}'],
             "generic": ['{"battery":12.1}'],
+            "camera": ['{"fw":"foveated-esp32-cam","ver":"1.0.0","ip":"192.168.4.1"}'],
             None: [],
         }
         for expect, lines in cases.items():

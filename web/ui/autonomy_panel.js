@@ -334,6 +334,21 @@
         } catch (e) { alert('Could not reach the bridge.'); }
     }
 
+    async function calibrateFromObject() {
+        const out = $('ap-calib-result');
+        const dist = parseFloat($('ap-calib-dist').value);
+        if (!(dist >= 0.3)) { out.textContent = 'Enter the measured distance in metres.'; return; }
+        out.textContent = 'Calibrating…';
+        try {
+            const res = await B().call('/api/camera/calibrate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ distance_m: dist }) }, 'camera-calib');
+            const r = await res.json();
+            if (!res.ok) { out.textContent = '⚠️ ' + (r.error || 'Calibration failed'); return; }
+            out.textContent = `✓ ${r.object}: field of view ${r.before.hfov_deg}° → ${r.after.hfov_deg}°, lens height ${r.before.height_m} m → ${r.after.height_m} m. It now measures ${r.measured_now_m} m (you said ${r.distance_m} m).` + (r.height_note ? ' ' + r.height_note : '');
+            loadCamera();
+        } catch (e) { out.textContent = '⚠️ Could not reach the bridge.'; }
+    }
+
     // ── wiring ────────────────────────────────────────────────────────────
     function start() {
         if (!$('ap-panel') || !window.BridgeAPI) return;
@@ -346,6 +361,7 @@
         });
         $('ap-gps-btn')?.addEventListener('click', togglePhoneGps);
         $('ap-cam-save')?.addEventListener('click', saveCamera);
+        $('ap-calib-run')?.addEventListener('click', calibrateFromObject);
         document.querySelector('.ap-calib')?.addEventListener('toggle', (e) => { if (e.target.open) loadCamera(); });
         $('ap-wp-clear')?.addEventListener('click', clearWaypoints);
         $('ap-wp-undo')?.addEventListener('click', () => { state.waypoints.pop(); drawWaypoints(); });

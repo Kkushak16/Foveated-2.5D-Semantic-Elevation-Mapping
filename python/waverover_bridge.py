@@ -113,8 +113,10 @@ BOARD_HINT_TO_DIALECT = {
     "arduino-uno-q": "unoq", "arduino-uno-r4": "unoq", "unoq": "unoq", "arduino": "unoq",
     "esp32": "esp32fw", "esp32fw": "esp32fw", "waveshare": "waveshare", "raspberry-pi": None,
     "custom": "generic", "generic": "generic",
+    "esp32-cam": "camera",   # ESP32-CAM only: video source, never driven as a rover
 }
 ESP32_FW_ID = "foveated-esp32-rover"
+ESP32_CAM_FW_ID = "foveated-esp32-cam"
 
 try:
     from qwen_vl_navigator import Qwen3VLNavigator
@@ -312,6 +314,13 @@ class WaveRoverESP32:
 
     def _do_connect(self):
         self.user_disconnected = False
+        if self.board_hint == "esp32-cam":
+            # Camera-only setup: there is no rover to find. Leave every port alone.
+            self.connected = False
+            self.port = None
+            self.mcu_type = "No rover (ESP32-CAM camera only)"
+            print("[WAVE_ROVER] Camera-only mode (--board esp32-cam): not probing for a rover.")
+            return
 
         # Ensure wave_rover firmware app is running on Arduino Uno Q to drive the LED panel
         try:
@@ -424,7 +433,11 @@ class WaveRoverESP32:
             explicit_port = bool(self.port) and not str(self.port).startswith(("ADB", "Uno", "WiFi"))
             # Ports that answered the handshake win; otherwise accept a port only if it is
             # a known microcontroller USB chip (avoids grabbing Bluetooth/modem COM ports).
-            ordered = sorted(candidate_ports, key=lambda d: 0 if port_vids.get(d) in KNOWN_MCU_VIDS else 1)
+            # Ports already identified as the ESP32-CAM are never probed again (keeps them
+            # free for set_wifi.py / the Arduino Serial Monitor).
+            skip = getattr(self, "_camera_ports", set())
+            ordered = sorted((d for d in candidate_ports if d not in skip),
+                             key=lambda d: 0 if port_vids.get(d) in KNOWN_MCU_VIDS else 1)
             for p in ordered:
                 try:
                     ser = self._open_serial(p, port_vids.get(p))
@@ -433,6 +446,14 @@ class WaveRoverESP32:
                     continue
                 dialect = self._identify_dialect(ser)
                 vid = port_vids.get(p)
+                if dialect == "camera":
+                    self._camera_ports = getattr(self, "_camera_ports", set()) | {p}
+                    print(f"[WAVE_ROVER] {p}: ESP32-CAM firmware (video only) - not a rover, leaving the port free.")
+                    try:
+                        ser.close()
+                    except Exception:
+                        pass
+                    continue
                 if dialect is None:
                     if hinted or explicit_port or vid in KNOWN_MCU_VIDS:
                         dialect = hinted or ("waveshare" if vid in AUTO_RESET_VIDS else "unoq")
@@ -516,12 +537,16 @@ class WaveRoverESP32:
             ser.write(b'{"T":1001}\n')
             time.sleep(0.25)
             ser.write(b'{"T":130}\n')
+            time.sleep(0.1)
+            ser.write(b'{"cmd":"status"}\n')   # answered by this repo's ESP32 firmwares
             deadline = time.time() + wait_s
             seen_json = False
             while time.time() < deadline:
                 line = ser.readline().decode("utf-8", errors="ignore").strip()
                 if not line:
                     continue
+                if ESP32_CAM_FW_ID in line:
+                    return "camera"      # the ESP32-CAM's USB port: not a rover
                 if ESP32_FW_ID in line:
                     return "esp32fw"
                 if "ARDUINO_WAVE_ROVER_READY" in line or ('"left"' in line and '"v"' in line):
@@ -1161,7 +1186,8 @@ class WaveRoverESP32:
                 elif not self.connected and not getattr(self, 'user_disconnected', False):
                     # Automatic detection if user plugs Arduino Uno Q / ESP32 board in
                     try:
-                        active_devs = [p.device for p in serial.tools.list_ports.comports()] if serial else []
+                        skip = getattr(self, "_camera_ports", set())
+                        active_devs = [p.device for p in serial.tools.list_ports.comports() if p.device not in skip] if serial else []
                         res = subprocess.run(["adb", "devices"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="ignore", timeout=0.8)
                         if "\tdevice" in res.stdout or len(active_devs) > 0:
                             self._do_connect()
@@ -1442,9 +1468,15 @@ class LiveCameraStreamer:
         try:
             src = self.camera_index
             print(f"[CAMERA] Opening camera source {src!r} on demand...")
+            self._last_open_try = time.time()
             if isinstance(src, str):
                 # Network MJPEG/RTSP stream (ESP32-CAM, phone IP-camera app, ...).
-                self.cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
+                # Short open/read timeouts so an unreachable camera can't hang the bridge.
+                params = []
+                for name, val in (("CAP_PROP_OPEN_TIMEOUT_MSEC", 4000), ("CAP_PROP_READ_TIMEOUT_MSEC", 3000)):
+                    if hasattr(cv2, name):
+                        params += [getattr(cv2, name), val]
+                self.cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG, params) if params else cv2.VideoCapture(src, cv2.CAP_FFMPEG)
                 self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # always the newest frame, no lag build-up
             else:
                 self.cap = cv2.VideoCapture(src)
@@ -1482,7 +1514,8 @@ class LiveCameraStreamer:
                     self._release_camera()
                 time.sleep(0.25)
                 continue
-            if needed and self.cap is None and cv2:
+            if self.cap is None and cv2 and time.time() - getattr(self, "_last_open_try", 0) > 2.0:
+                # (Re)open: first viewer / perception demand, or a network camera that dropped.
                 with self.lock:
                     if self.cap is None:
                         self._init_camera()
@@ -1492,14 +1525,24 @@ class LiveCameraStreamer:
                 ret, raw_frame = self.cap.read()
                 if ret and raw_frame is not None:
                     frame = raw_frame
+                    self.read_fail = 0
+                    self.last_frame_at = time.time()
+                    self.frame_shape = raw_frame.shape[:2]
+                else:
+                    self.read_fail = getattr(self, "read_fail", 0) + 1
+                    if self.read_fail >= 15 and isinstance(self.camera_index, str):
+                        print("[CAMERA] Network stream stalled; reconnecting...")
+                        with self.lock:
+                            self._release_camera()
+                        self.read_fail = 0
 
             if frame is None:
                 # Generate high-contrast synthetic test card if physical camera is offline
                 frame = np.zeros((self.height, self.width, 3), dtype=np.uint8) if np else None
                 if frame is not None and cv2:
                     frame[:] = (15, 23, 42)
-                    cv2.putText(frame, "QWEN3-VL VISION STREAM", (40, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (56, 189, 248), 2)
-                    cv2.putText(frame, "SHARPER VISION - DEEPER THOUGHT - BROADER ACTION", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (74, 222, 128), 1)
+                    cv2.putText(frame, "WAITING FOR CAMERA", (40, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (56, 189, 248), 2)
+                    cv2.putText(frame, f"source: {self.camera_index}"[:60], (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (148, 163, 184), 1)
                     cv2.putText(frame, time.strftime("%H:%M:%S UTC"), (40, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (148, 163, 184), 1)
 
             # Process with Qwen3-VL Vision Navigator
@@ -1541,6 +1584,60 @@ STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascr
                 ".css": "text/css; charset=utf-8", ".json": "application/json", ".png": "image/png",
                 ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon",
                 ".txt": "text/plain; charset=utf-8", ".xml": "application/xml", ".webp": "image/webp"}
+
+
+def calibrate_camera(distance_m, label=None):
+    """Calibrate the camera from ONE detected object at a known distance.
+
+    * Field of view: an object of known real height H (person 1.7 m, ...) that
+      appears bh pixels tall at distance D gives the focal length fy = D*bh/H,
+      hence the horizontal FOV.
+    * Lens height: with the FOV known, the angle below the horizon of the
+      object's ground-contact point (box bottom) gives height = D * tan(angle).
+    Both values are clamped to sane ranges and applied immediately.
+    """
+    from autonomy.perception import KNOWN_HEIGHT_M
+    if autonomy is None or cam_streamer is None:
+        raise ValueError("camera/autonomy not running")
+    if not (0.3 <= distance_m <= 30):
+        raise ValueError("distance_m must be between 0.3 and 30 m")
+    if time.time() - autonomy.objects_at > 2.0 or not autonomy.objects:
+        raise ValueError("no object detected right now - put a person or object in view and keep the video open")
+    shape = getattr(cam_streamer, "frame_shape", None)
+    if not shape:
+        raise ValueError("no camera frame yet")
+    h, w = shape
+    objs = [o for o in autonomy.objects if not label or o.get("label") == label] or list(autonomy.objects)
+    obj = max(objs, key=lambda o: o["box"][2] * o["box"][3])  # biggest = the one you placed
+    x, y, bw, bh = obj["box"]
+    cam = autonomy.camera
+    d_cam = max(0.2, distance_m - cam.mount_x_m)
+    result = {"object": obj.get("label"), "distance_m": distance_m, "before": {
+        "hfov_deg": round(cam.hfov_deg, 1), "height_m": round(cam.height_m, 3)}}
+    H = KNOWN_HEIGHT_M.get(obj.get("label"))
+    touches_top_or_bottom = y <= 2 or y + bh >= h - 2
+    if H and not touches_top_or_bottom:
+        fy = d_cam * bh / H
+        hfov = math.degrees(2 * math.atan((w / 2.0) / fy))
+        if 25 <= hfov <= 140:
+            cam.hfov_deg = round(hfov, 1)
+            result["hfov_from"] = f"{obj.get('label')} {H} m tall, {bh:.0f}px"
+    fx, cx, cy = cam.intrinsics(w, h)
+    bottom = y + bh
+    if bottom < h - 2:
+        below = math.atan2(bottom - cy, fx) + math.radians(cam.pitch_deg)
+        if below > math.radians(0.5):
+            height = d_cam * math.tan(below)
+            if 0.02 <= height <= 3.0:
+                cam.height_m = round(height, 3)
+                result["height_from"] = "ground contact point"
+    else:
+        result["height_note"] = "feet/base not visible (box touches the bottom edge) - step back so the whole object is in view"
+    check = cam.box_range(obj["box"], obj.get("label", ""), w, h)
+    result["after"] = {"hfov_deg": cam.hfov_deg, "height_m": cam.height_m}
+    result["measured_now_m"] = round(check["range_m"], 2) if check else None
+    result["status"] = "ok"
+    return result
 
 
 def draw_adas_overlay(frame):
@@ -1723,8 +1820,11 @@ class StreamHandler(BaseHTTPRequestHandler):
             return True
         if path == '/api/camera/config':
             cam = autonomy.camera
+            age = (time.time() - getattr(cam_streamer, "last_frame_at", 0)) if cam_streamer else None
             self._send_json({"height_m": cam.height_m, "hfov_deg": cam.hfov_deg, "pitch_deg": cam.pitch_deg,
-                             "mount_x_m": cam.mount_x_m, "source": cam_streamer.camera_index if cam_streamer else None})
+                             "mount_x_m": cam.mount_x_m, "source": cam_streamer.camera_index if cam_streamer else None,
+                             "live": bool(age is not None and age < 2.0),
+                             "frame": list(getattr(cam_streamer, "frame_shape", ()) or ())[::-1] or None})
             return True
         if path == '/api/adas/state':
             st = autonomy.state()
@@ -1816,6 +1916,8 @@ class StreamHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "ok", "camera": {"height_m": cam.height_m, "hfov_deg": cam.hfov_deg,
                                  "pitch_deg": cam.pitch_deg, "mount_x_m": cam.mount_x_m,
                                  "source": cam_streamer.camera_index if cam_streamer else None}})
+            elif path == '/api/camera/calibrate':
+                self._send_json(calibrate_camera(float(body['distance_m']), body.get('label')))
             elif path == '/api/memory/forget':
                 n = autonomy.memory.forget(body.get('key') or None)
                 self._send_json({"status": "ok", "deleted": n})
@@ -1895,11 +1997,12 @@ class StreamHandler(BaseHTTPRequestHandler):
                 qwen_state = None
             if not rover_esp or not rover_esp.connected:
                 status_payload = {
-                    "hardware": "Arduino Uno Q",
+                    "hardware": (rover_esp.mcu_type if rover_esp else "No rover"),
                     "connected": False,
                     "port": None,
                     "status": "DISCONNECTED",
-                    "message": "Hardware disconnected. Connect the rover board (ESP32, Arduino Uno Q or custom) by USB, or enter the rover's Wi-Fi IP.",
+                    "message": "No rover connected. Connect the rover board (ESP32, Arduino Uno Q or custom) by USB or Wi-Fi; an ESP32-CAM alone works as camera-only.",
+                    "camera_source": (cam_streamer.camera_index if cam_streamer else None),
                     "temperature": None,
                     "cpu_temp": None,
                     "cpu_temp_c": None,
@@ -2242,8 +2345,10 @@ def main():
         autonomy = AutonomyHost(_auto_drive, rover_esp.stop, profile=args.profile,
                                 memory_dir=os.path.join(repo_root, "results", "place_memory"),
                                 max_speed_mps=args.max_speed, track_m=rover_esp.track_width,
-                                camera=CameraRanger(hfov_deg=args.cam_hfov, height_m=args.cam_height,
-                                                    pitch_deg=args.cam_pitch))
+                                camera=CameraRanger(hfov_deg=(55.0 if args.board == "esp32-cam" and args.cam_hfov == 62.0 else args.cam_hfov),
+                                                    height_m=(0.75 if args.board == "esp32-cam" and args.cam_height == 0.12 else args.cam_height),
+                                                    pitch_deg=args.cam_pitch,
+                                                    mount_x_m=(0.0 if args.board == "esp32-cam" else 0.10)))
         if args.lidar:
             autonomy.attach_lidar(args.lidar, args.lidar_type, mount_yaw_deg=args.lidar_yaw)
         if args.gps:
